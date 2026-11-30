@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <OutputPath>..\Ratopia\BepInEx\plugins\RatopiaCoop\</OutputPath>
+    <OutputPath>$(BepInExPluginsDir)/RatopiaCoop/</OutputPath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
@@ -20,71 +20,71 @@
   <!-- Game and BepInEx References -->
   <ItemGroup>
     <Reference Include="Assembly-CSharp">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Assembly-CSharp-firstpass">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\Assembly-CSharp-firstpass.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/Assembly-CSharp-firstpass.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="com.rlabrecque.steamworks.net">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\com.rlabrecque.steamworks.net.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/com.rlabrecque.steamworks.net.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.CoreModule">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.CoreModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.InputLegacyModule">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.InputLegacyModule.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.InputLegacyModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Unity.InputSystem">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\Unity.InputSystem.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/Unity.InputSystem.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.Physics2DModule">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.Physics2DModule.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.Physics2DModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.UI">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.UI.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.UI.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.IMGUIModule">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.IMGUIModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.TextRenderingModule">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\UnityEngine.TextRenderingModule.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/UnityEngine.TextRenderingModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Unity.TextMeshPro">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\Unity.TextMeshPro.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/Unity.TextMeshPro.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="gpm_ui">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\gpm_ui.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/gpm_ui.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="spine-unity">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\spine-unity.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/spine-unity.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="spine-csharp">
-      <HintPath>..\Ratopia\Ratopia_Data\Managed\spine-csharp.dll</HintPath>
+      <HintPath>$(RatopiaManagedDir)/spine-csharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="BepInEx">
-      <HintPath>..\Ratopia\BepInEx\core\BepInEx.dll</HintPath>
+      <HintPath>$(BepInExCoreDir)/BepInEx.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="0Harmony">
-      <HintPath>..\Ratopia\BepInEx\core\0Harmony.dll</HintPath>
+      <HintPath>$(BepInExCoreDir)/0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

@@ -38,10 +38,11 @@ namespace RatopiaCoop
         {
             Instance = this;
 
-            // 1. Force Open Windows Terminal Debug Console
+            // 1. Force open the Windows debug console (no-op on macOS/Linux)
             InitConsole();
 
             Print($"{PLUGIN_NAME} v{PLUGIN_VERSION} initializing...");
+            Print($"[Plugin] Platform: {Application.platform} (Windows-specific console/hotkeys: {(PlatformUtil.IsWindows ? "enabled" : "disabled")})");
 
             // Protect Plugin GameObject from scene unloads
             try
@@ -84,7 +85,9 @@ namespace RatopiaCoop
             Print("================================================================================");
             Print($"[Plugin] {PLUGIN_NAME} READY!");
             Print("  Menu is OPEN by default on screen.");
-            Print("  Hotkeys: [F10], [F11], [F9], [~ Tilde / Ё], [Insert], [F2]");
+            Print(PlatformUtil.IsMacOS
+                ? "  Hotkeys: [Fn+F9] or [Ctrl/Cmd+Shift+M]; the on-screen banner is clickable."
+                : "  Hotkeys: [F10], [F11], [F9], [~ Tilde / Ё], [Insert], [F2]");
             Print("  Or click the [Open / Close Co-op Menu] button at the top of the screen.");
             Print("================================================================================");
         }
@@ -149,34 +152,58 @@ namespace RatopiaCoop
 
         private void InitConsole()
         {
-            try
+            // AllocConsole/GetConsoleWindow/ShowWindow are Win32-only. On macOS
+            // the game is started through run_bepinex.sh, so stdout goes to the
+            // launching terminal and BepInEx/LogOutput.log is the canonical log.
+            if (PlatformUtil.IsWindows)
             {
-                if (AllocConsole())
+                try
                 {
-                    var stdOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
-                    Console.SetOut(stdOut);
-                    Console.SetError(stdOut);
-
-                    IntPtr handle = GetConsoleWindow();
-                    if (handle != IntPtr.Zero)
+                    if (AllocConsole())
                     {
-                        ShowWindow(handle, SW_SHOW);
+                        var stdOut = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+                        Console.SetOut(stdOut);
+                        Console.SetError(stdOut);
+
+                        IntPtr handle = GetConsoleWindow();
+                        if (handle != IntPtr.Zero)
+                        {
+                            ShowWindow(handle, SW_SHOW);
+                        }
                     }
                 }
+                catch
+                {
+                    // No console available (launched from a launcher/service).
+                }
             }
-            catch { }
 
             try
             {
-                Console.ForegroundColor = ConsoleColor.Cyan;
+                if (PlatformUtil.IsWindows)
+                {
+                    Console.ForegroundColor = ConsoleColor.Cyan;
+                }
+
                 Console.WriteLine("================================================================================");
-                Console.WriteLine("  RATOPIA LAN CO-OP MOD v1.0.0 - DEDICATED DEBUG CONSOLE");
+                Console.WriteLine($"  RATOPIA LAN CO-OP MOD v{PLUGIN_VERSION} - DEBUG CONSOLE ({Application.platform})");
                 Console.WriteLine("  Hotkeys: [F10]  [F11]  [F9]  [` Tilde / Ё]  [Insert]  [F2]");
+                if (PlatformUtil.IsMacOS)
+                {
+                    Console.WriteLine("  macOS: use Fn+F9 or Ctrl/Cmd+Shift+M; the on-screen banner is clickable.");
+                }
                 Console.WriteLine("  Persistent Header: Click '[Open / Close Co-op Menu]' on screen anytime");
                 Console.WriteLine("================================================================================");
-                Console.ResetColor();
+
+                if (PlatformUtil.IsWindows)
+                {
+                    Console.ResetColor();
+                }
             }
-            catch { }
+            catch
+            {
+                // Console may be unavailable when the game is launched from Finder.
+            }
         }
 
         public static void Print(string message)
