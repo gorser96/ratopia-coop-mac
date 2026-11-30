@@ -23,6 +23,7 @@ namespace RatopiaCoop.Network
         PlayerRevived = 0x24,
         PlayerHealthUpdate = 0x25,  // BUG FIX #4: Immediate HP sync
         SceneTransition = 0x26,      // BUG FIX #3: Position preservation during scene changes
+        PlayerProfileSync = 0x27,    // Player custom nickname & world-tag color sync
 
         // Orders & Blueprints (0x30 - 0x3F)
         OrderDigArea = 0x30,

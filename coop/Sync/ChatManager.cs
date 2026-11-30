@@ -119,7 +119,8 @@ namespace RatopiaCoop.Sync
 
         public void SendChatMessage(string text)
         {
-            string sender = CoopNetManager.Instance != null && CoopNetManager.Instance.IsHost ? "Player 1 (Host)" : "Player 2";
+            string fallback = CoopNetManager.Instance != null && CoopNetManager.Instance.IsHost ? "Player 1 (Host)" : "Player 2";
+            string sender = QueenSyncManager.Instance != null ? QueenSyncManager.Instance.GetLocalDisplayName(includeRoleFallback: true) : fallback;
             AddMessage(sender, text);
 
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
