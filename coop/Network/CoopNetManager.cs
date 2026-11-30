@@ -12,8 +12,8 @@ namespace RatopiaCoop.Network
         public static CoopNetManager Instance { get; private set; } = null!;
 
         public const int DEFAULT_PORT = 7777;
-        public const string CONNECTION_KEY = "RatopiaCoop_v4_recovery";
-        private const int ProtocolVersion = 4;
+        public const string CONNECTION_KEY = "RatopiaCoop_v5_assignments";
+        private const int ProtocolVersion = 5;
         private bool _compatible;
         private float _handshakeDeadline;
         private bool _stopping;

@@ -6,6 +6,14 @@ namespace RatopiaCoop.Patches
     [HarmonyPatch]
     public static class CitizenAssignmentPatches
     {
+        [HarmonyPatch(typeof(BuildInfoUI), nameof(BuildInfoUI.UnitBatchAtJob))]
+        [HarmonyPrefix]
+        private static bool AssignFromBuilding(BuildInfoUI __instance, T_Citizen _unit)
+        {
+            // Vanilla changes m_Master before JobSet: intercept before that optimistic
+            // mutation, otherwise client UI and later reconciliation disagree.
+            return ColonyReconciliation.RequestAssignment(_unit, __instance.m_Building, 0);
+        }
         [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.JobSet))]
         [HarmonyPrefix]
         private static bool Job(T_Citizen __instance, Building _building) => ColonyReconciliation.RequestAssignment(__instance, _building, 0);

@@ -338,6 +338,7 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.TimeSync:
                 {
+                    if (CoopNetManager.Instance.IsHost) break;
                     // BUG FIX #8: More robust time synchronization
                     if (reader.AvailableBytes >= 20)
                     {
@@ -355,6 +356,7 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.GamePause:
                 {
+                    if (CoopNetManager.Instance.IsHost) break;
                     // BUG FIX #8: Immediate pause synchronization
                     if (reader.AvailableBytes >= 5)
                     {

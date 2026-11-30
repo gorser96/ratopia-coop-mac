@@ -98,3 +98,9 @@ Check(!transfer.Matches("second", TransferPhase.AwaitingReady) && !transfer.Expi
 transfer.End(true);
 Check(transfer.Phase == TransferPhase.Failed && !transfer.Expired(10000), "Failed state loops timeouts.");
 Console.WriteLine("PASS: real-time timeout boundaries, phase gates, stale Ready/generation cancellation, terminal states.");
+Check(!SessionTransferState.ResumePaused(true, false), "Pre-join menu pause would freeze the co-op world.");
+Check(SessionTransferState.ResumePaused(true, true), "Defeat pause was lost.");
+Check(SessionTransferState.ResumeSpeed(2f) == 2f, "Host speed changed on join.");
+Check(SessionTransferState.ResumeSpeed(0f) == 1f && SessionTransferState.ResumeSpeed(float.NaN) == 1f,
+    "Invalid speed leaves world frozen.");
+Console.WriteLine("PASS: join from paused menu resumes simulation, preserves speed and defeat pause.");

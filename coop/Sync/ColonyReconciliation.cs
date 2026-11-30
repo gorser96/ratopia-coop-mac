@@ -22,6 +22,10 @@ namespace RatopiaCoop.Sync
             public int Job;
             public int Home;
             public int HomeSlot;
+            public S_Vector JobPosition;
+            public S_Vector HomePosition;
+            public int JobKind = -1;
+            public int HomeKind = -1;
         }
 
         private static float _next;
@@ -67,7 +71,11 @@ namespace RatopiaCoop.Sync
                     var details = new Details { Data = new Citizen_Data(citizen),
                         Job = citizen.m_Job != null ? citizen.m_Job.m_ID : 0,
                         Home = citizen.m_Home != null ? citizen.m_Home.m_ID : 0,
-                        HomeSlot = citizen.m_Home != null ? citizen.m_Home.GetMySeatNum(citizen) : 0 };
+                        HomeSlot = citizen.m_Home != null ? citizen.m_Home.GetMySeatNum(citizen) : 0,
+                        JobPosition = new S_Vector(citizen.m_Job != null ? citizen.m_Job.Pos_Tile : Vector2.zero),
+                        HomePosition = new S_Vector(citizen.m_Home != null ? citizen.m_Home.Pos_Tile : Vector2.zero),
+                        JobKind = citizen.m_Job != null ? (int)citizen.m_Job.m_Info.Name : -1,
+                        HomeKind = citizen.m_Home != null ? (int)citizen.m_Home.m_Info.Name : -1 };
                     var writer = new NetDataWriter();
                     writer.Put(CompanionProfile.EncodeData(details));
                     CoopNetManager.Instance.SendPacket(PacketType.CitizenDetails, writer);
@@ -229,17 +237,21 @@ namespace RatopiaCoop.Sync
             var c = GameMgr.Instance._T_UnitMgr.List_Citizen.Find(x => x != null && x.m_ID == details.Data.m_ID);
             if (c == null) return;
             var buildings = GameMgr.Instance._BuildingMgr;
-            var job = details.Job == 0 ? null : buildings.FindBuildingOrNull(details.Job);
-            var home = details.Home == 0 ? null : buildings.FindBuildingOrNull(details.Home) as Building_House;
-            if ((details.Job != 0 && job == null) || (details.Home != 0 && home == null)) return;
-            if (c.m_Job != job)
+            var job = FindBuilding(details.JobKind, details.JobPosition);
+            var home = FindBuilding(details.HomeKind, details.HomePosition) as Building_House;
+            // Job/home resolve independently: a missing bed must not block a valid job.
+            if ((details.JobKind < 0 || job != null) && (c.m_Job != job || (job != null && job.m_Master != c)))
             {
+                var previous = c.m_Job;
                 if (c.m_Job != null && c.m_Job.m_Master == c) c.m_Job.m_Master = null;
                 c.m_Job = job;
                 if (job != null) job.m_Master = c;
+                previous?.m_BuildInfoUI?.InfoUpdate();
                 job?.m_BuildInfoUI?.InfoUpdate();
+                if (GameMgr.Instance._OverView?.m_Building == job || GameMgr.Instance._OverView?.m_Building == previous)
+                    GameMgr.Instance._OverView?.Set_Update();
             }
-            if (c.m_Home != home)
+            if ((details.HomeKind < 0 || home != null) && c.m_Home != home)
             {
                 if (c.m_Home != null)
                     for (int i = 0; i < c.m_Home.Arr_Master.Length; i++)
@@ -252,7 +264,17 @@ namespace RatopiaCoop.Sync
                 for (int i = 0; i < home.Arr_Master.Length; i++)
                     if (i != details.HomeSlot && home.Arr_Master[i] == c) home.Arr_Master[i] = null;
                 home.Arr_Master[details.HomeSlot] = c;
+                home.m_BuildInfoUI?.InfoUpdate();
             }
+        }
+
+        private static Building? FindBuilding(int kind, S_Vector position)
+        {
+            if (kind < 0) return null;
+            // Runtime IDs diverge when each peer completes/creates buildings locally.
+            // Position + building kind is the identity already used by world replication.
+            return GameMgr.Instance._BuildingMgr.List_Building.Find(b => b != null && b.m_Info != null &&
+                (int)b.m_Info.Name == kind && Vector2.SqrMagnitude(b.Pos_Tile - position.Get_V2()) < 0.001f);
         }
 
         public static bool RequestAssignment(T_Citizen citizen, Building? building, byte action, int slot = 0)
@@ -260,6 +282,9 @@ namespace RatopiaCoop.Sync
             if (IsApplying || SaveTransferManager.IsWorldLoading || CoopNetManager.Instance?.IsConnected != true || !CoopNetManager.Instance.IsClient) return true;
             var writer = new NetDataWriter(); writer.Put(citizen.m_ID); writer.Put(building != null ? building.m_ID : 0);
             writer.Put(action); writer.Put(slot);
+            writer.Put(building != null ? (int)building.m_Info.Name : -1);
+            writer.Put(building != null ? building.Pos_Tile.x : 0f);
+            writer.Put(building != null ? building.Pos_Tile.y : 0f);
             CoopNetManager.Instance.SendPacket(PacketType.CitizenAssignment, writer);
             return false;
         }
@@ -267,15 +292,17 @@ namespace RatopiaCoop.Sync
         private static void ReceiveAssignment(NetDataReader reader)
         {
             int id = reader.GetInt(), buildingId = reader.GetInt(); byte action = reader.GetByte(); int slot = reader.GetInt();
+            int kind = reader.GetInt(); var position = new S_Vector(reader.GetFloat(), reader.GetFloat(), 0f);
             var citizen = GameMgr.Instance._T_UnitMgr.List_Citizen.Find(c => c != null && c.m_ID == id);
-            var building = GameMgr.Instance._BuildingMgr.FindBuildingOrNull(buildingId);
+            var building = FindBuilding(kind, position);
             if (citizen == null || citizen.m_CharState == CharState.Death) return;
-            if (action == 0 && building != null && !(building is Building_House) && building.m_Info.Master == 1 &&
-                (building.IsMasterNull() || building.m_Master == citizen))
+            if (action == 0 && building != null && !(building is Building_House) && building.m_Info.Master == 1)
             {
+                if (building.m_Master != null && building.m_Master != citizen) building.m_Master.JobFire();
                 if (citizen.m_Job != null && citizen.m_Job != building) citizen.JobFire();
                 building.m_Master = citizen;
                 citizen.JobSet(building);
+                building.m_BuildInfoUI?.InfoUpdate();
             }
             else if (action == 1 && citizen.m_Job != null) citizen.JobFire();
             else if (action == 2 && building is Building_House house && slot >= 0 && slot < house.Arr_Master.Length && house.Arr_Master[slot] == null) citizen.HomeSet(building, slot);

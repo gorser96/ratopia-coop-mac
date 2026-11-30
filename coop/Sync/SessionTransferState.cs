@@ -7,6 +7,10 @@ namespace RatopiaCoop.Sync
     /// <summary>Unity-independent transfer identity/deadline gate, also used by recovery tests.</summary>
     public sealed class SessionTransferState
     {
+        // A pre-join vanilla menu pause has no owner after co-op suppresses menu
+        // pauses. Restoring it would permanently freeze both players after Ready.
+        public static bool ResumePaused(bool wasPaused, bool defeated) => wasPaused && defeated;
+        public static float ResumeSpeed(float speed) => float.IsNaN(speed) || float.IsInfinity(speed) || speed <= 0f ? 1f : speed;
         public TransferPhase Phase { get; private set; }
         public string Id { get; private set; } = string.Empty;
         public int Generation { get; private set; }

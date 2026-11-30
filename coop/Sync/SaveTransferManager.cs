@@ -262,8 +262,11 @@ namespace RatopiaCoop.Sync
             {
                 _transfer.Begin(Guid.NewGuid().ToString("N"), TransferPhase.Sending, Time.realtimeSinceStartup, 180);
                 var sys = GameMgr.Instance._SysMgr;
-                _savedPause = sys.IsGamePause();
-                _savedSpeed = Traverse.Create(sys).Field<float>("m_TimeScale").Value;
+                bool previousPause = sys.IsGamePause();
+                float previousSpeed = Traverse.Create(sys).Field<float>("m_TimeScale").Value;
+                _savedPause = SessionTransferState.ResumePaused(previousPause, QueenSyncManager.Instance?.IsDefeated == true);
+                _savedSpeed = SessionTransferState.ResumeSpeed(previousSpeed);
+                Plugin.Log.LogInfo($"[SaveTransferManager] Clock before transfer: paused={previousPause}, speed={previousSpeed}; resume: paused={_savedPause}, speed={_savedSpeed}.");
                 _hasHostPause = true;
                 IsTransferring = true;
                 StatusMessage = "Pausing world and generating snapshot...";
@@ -455,10 +458,6 @@ namespace RatopiaCoop.Sync
                     Plugin.Log.LogInfo("[SaveTransferManager] Client is fully loaded in game! Resuming co-op gameplay!");
                     IsTransferring = false;
                     _transfer.Move(TransferPhase.Playing, Time.realtimeSinceStartup, 0);
-                    QueenSyncManager.Instance?.SetupQueens();
-                    WorldSyncManager.Instance?.SendWorldObjectBatch();
-                    ItemSyncManager.Instance?.SendFullReconciliation();
-
                     // Unpause Host (suppress duplicate SystemPatches broadcast)
                     IsSuppressingPauseSync = true;
                     try
@@ -479,6 +478,12 @@ namespace RatopiaCoop.Sync
                     unpauseWriter.Put(_savedPause);
                     unpauseWriter.Put(_savedSpeed);
                     CoopNetManager.Instance.SendPacket(PacketType.GamePause, unpauseWriter, DeliveryMethod.ReliableOrdered);
+                    Plugin.Log.LogInfo($"[SaveTransferManager] Ready applied: paused={GameMgr.Instance?._SysMgr?.IsGamePause()}, actualTimeScale={Time.timeScale}.");
+
+                    // Optional reconciliation must never prevent restoring the clock.
+                    QueenSyncManager.Instance?.SetupQueens();
+                    WorldSyncManager.Instance?.SendWorldObjectBatch();
+                    ItemSyncManager.Instance?.SendFullReconciliation();
 
                     ChatManager.Instance?.AddMessage("SYSTEM", "Player 2 joined! World resumed.");
                     break;
