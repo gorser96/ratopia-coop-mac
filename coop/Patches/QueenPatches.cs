@@ -294,39 +294,12 @@ namespace RatopiaCoop.Patches
                     return;
                 }
 
-                bool isMouseTargetOn = CasselGames.Input.InputMgr.Instance != null && CasselGames.Input.InputMgr.Instance.IsMouseTargetOn();
-
-                // Keyboard targeting: allow aiming directly UP (0, 2), directly DOWN (0, -1), and all surrounding directions
-                if (!isMouseTargetOn && GameMgr.Instance?._TileMgr != null)
-                {
-                    Vector2Int current = __instance.m_CheckBox.Pos_Center;
-                    if (CasselGames.Input.InputMgr.GetKeyDown(HotKeyName.UpDir2))
-                    {
-                        if (current.x == 0) __instance.m_CheckBox.CenterUpdate(new Vector2Int(0, 2));
-                        else if (current.y == -1) __instance.m_CheckBox.CenterUpdate(new Vector2Int(current.x, 0));
-                        else if (current.y == 0) __instance.m_CheckBox.CenterUpdate(new Vector2Int(current.x, 1));
-                        else if (current.y == 1) __instance.m_CheckBox.CenterUpdate(new Vector2Int(current.x, 2));
-                        else __instance.m_CheckBox.CenterUpdate(new Vector2Int(0, 2));
-                    }
-                    else if (CasselGames.Input.InputMgr.GetKeyDown(HotKeyName.BottomDir2))
-                    {
-                        if (current.x == 0) __instance.m_CheckBox.CenterUpdate(new Vector2Int(0, -1));
-                        else if (current.y == 2) __instance.m_CheckBox.CenterUpdate(new Vector2Int(current.x, 1));
-                        else if (current.y == 1) __instance.m_CheckBox.CenterUpdate(new Vector2Int(current.x, 0));
-                        else if (current.y == 0) __instance.m_CheckBox.CenterUpdate(new Vector2Int(current.x, -1));
-                        else __instance.m_CheckBox.CenterUpdate(new Vector2Int(0, -1));
-                    }
-                    else if (CasselGames.Input.InputMgr.GetKeyDown(HotKeyName.LeftDir2))
-                    {
-                        if (current.x == 1) __instance.m_CheckBox.CenterUpdate(new Vector2Int(0, current.y >= 1 ? 2 : -1));
-                        else __instance.m_CheckBox.CenterUpdate(new Vector2Int(-1, current.y == 2 ? 2 : (current.y == -1 ? -1 : 0)));
-                    }
-                    else if (CasselGames.Input.InputMgr.GetKeyDown(HotKeyName.RightDir2))
-                    {
-                        if (current.x == -1) __instance.m_CheckBox.CenterUpdate(new Vector2Int(0, current.y >= 1 ? 2 : -1));
-                        else __instance.m_CheckBox.CenterUpdate(new Vector2Int(1, current.y == 2 ? 2 : (current.y == -1 ? -1 : 0)));
-                    }
-                }
+                // NOTE: Do not move m_CheckBox here manually. Vanilla T_Queen.Update already handles
+                // UpDir2/BottomDir2/LeftDir2/RightDir2 and calls CenterUpdate exactly once per press.
+                // Doing it again in this postfix applied every direction twice (e.g. right stick up
+                // jumped from row 3 straight to row 1), making gamepad tile selection skip cells.
+                // Any extra targeting code also ran after Update() returned early, so it could not
+                // safely "extend" vanilla movement without duplicating it.
 
                 // Ensure Spine animation events remain bound
                 if (__instance.SPE_AtkSwdCheck == null || __instance.m_Spine == null)
