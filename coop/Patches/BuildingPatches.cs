@@ -114,6 +114,13 @@ namespace RatopiaCoop.Patches
             return true;
         }
 
+        [HarmonyPatch(typeof(BP_Building), nameof(BP_Building.BuildingUpdate_Call), typeof(GameUnit))]
+        [HarmonyFinalizer]
+        private static void BlueprintWorkFinalizer(bool __state)
+        {
+            if (__state) _hasActiveBpFuncNum = false;
+        }
+
         // Host-authoritative manual construction work: forward Client Queen hammer strikes to Host
         [HarmonyPatch(typeof(BP_Building), nameof(BP_Building.BuildingUpdate_Call), typeof(GameUnit))]
         [HarmonyPrefix]

@@ -36,8 +36,15 @@ namespace RatopiaCoop.Patches
 
         // Hook C_Tile.DestroyTile which is called directly when a citizen/queen mines a block or when terrain changes
         [HarmonyPatch(typeof(C_Tile), "DestroyTile")]
+        [HarmonyPrefix]
+        public static void C_Tile_DestroyTile_Prefix(C_Tile __instance, out Vector3Int __state)
+        {
+            __state = new Vector3Int(__instance.m_X, __instance.m_Y, __instance.IsWater ? 1 : 0);
+        }
+
+        [HarmonyPatch(typeof(C_Tile), "DestroyTile")]
         [HarmonyPostfix]
-        public static void C_Tile_DestroyTile_Postfix(C_Tile __instance)
+        public static void C_Tile_DestroyTile_Postfix(C_Tile __instance, Vector3Int __state)
         {
             if (__instance == null) return;
 
@@ -47,9 +54,9 @@ namespace RatopiaCoop.Patches
 
             if (!IsSafeToSyncTiles()) return;
 
-            int x = __instance.m_X;
-            int y = __instance.m_Y;
-            bool isWater = (__instance.m_TileType == TileType.Water);
+            int x = __state.x;
+            int y = __state.y;
+            bool isWater = __state.z == 1;
 
             if (CoopNetManager.Instance.IsHost)
             {
@@ -60,6 +67,20 @@ namespace RatopiaCoop.Patches
                 // Client player manually mined a block with their character -> request Host to destroy it
                 WorldSyncManager.Instance?.SendRequestMineTile(x, y, isWater);
             }
+        }
+
+        [HarmonyPatch(typeof(C_Tile), "DestroyTile")]
+        [HarmonyFinalizer]
+        private static void DestroyTileFinalizer(C_Tile __instance, Vector3Int __state, System.Exception __exception)
+        {
+            // DestroyTile can throw after clearing Arr_MainTile, skipping the normal postfix.
+            // Send only if the authoritative array confirms that removal really happened.
+            if (__exception == null || !IsSafeToSyncTiles() || !CoopNetManager.Instance.IsHost) return;
+            var mgr = GameMgr.Instance._TileMgr;
+            if (!mgr.IsInsideMap(__state.x, __state.y)) return;
+            var tile = __state.z == 1 ? mgr.GetWaterTile(__state.x, __state.y) : mgr.GetTile(__state.x, __state.y);
+            if (tile == null || tile.IsDestroy)
+                WorldSyncManager.Instance.SendTileDestroyed(__state.x, __state.y, __state.z == 1);
         }
 
         [HarmonyPatch(typeof(TileMgr), "MakeTile", typeof(TileType), typeof(Vector2), typeof(int))]

@@ -90,11 +90,8 @@ namespace RatopiaCoop.Patches
             // Only sync local character's HP changes
             if (__instance == QueenSyncManager.Instance.LocalCharacter)
             {
-                NetDataWriter writer = new NetDataWriter();
-                writer.Put(__instance.m_ID);
-                writer.Put(__instance.m_CurHP);
-                writer.Put(__instance.GetMaxHP());
-                CoopNetManager.Instance.SendPacket(PacketType.PlayerHealthUpdate, writer, DeliveryMethod.ReliableOrdered);
+                if (CompanionPersistence.IsApplying) return;
+                QueenSyncManager.Instance.SendPlayerHealthUpdate(__instance.m_ID, __instance.m_CurHP, __instance.GetMaxHP());
                 Plugin.Log.LogInfo($"[QueenPatches] Sent HP update: {__instance.m_CurHP}/{__instance.GetMaxHP()}");
             }
         }
@@ -438,6 +435,13 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        [HarmonyPatch(typeof(WorkTimeGauge), "TileUpdate_Call")]
+        [HarmonyFinalizer]
+        private static void TileUpdateFinalizer(C_Tile? __state)
+        {
+            WorkTimeGauge_TileUpdate_Call_Postfix(__state);
+        }
+
         [HarmonyPatch(typeof(T_Queen), "DeathCheck")]
         [HarmonyPrefix]
         public static bool DeathCheck_Prefix(T_Queen __instance, int _key)
@@ -502,6 +506,13 @@ namespace RatopiaCoop.Patches
             {
                 QueenSyncManager.Instance.SendPlayerAction(PlayerActionType.SwordAttack);
             }
+        }
+
+        [HarmonyPatch(typeof(T_Queen), "SwdAtk_Call")]
+        [HarmonyFinalizer]
+        private static void SwordAttackFinalizer(bool __state)
+        {
+            if (__state) CombatPatches.IsLocalPlayerAttacking = false;
         }
 
         [HarmonyPatch(typeof(T_Queen), "BowAtk_Call")]

@@ -19,6 +19,14 @@
 
   <!-- Game and BepInEx References -->
   <ItemGroup>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(RatopiaManagedDir)/Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Utility.Savable.SavableData">
+      <HintPath>$(RatopiaManagedDir)/Utility.Savable.SavableData.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Assembly-CSharp">
       <HintPath>$(RatopiaManagedDir)/Assembly-CSharp.dll</HintPath>
       <Private>false</Private>

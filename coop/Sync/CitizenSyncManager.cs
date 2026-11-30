@@ -16,7 +16,7 @@ namespace RatopiaCoop.Sync
     {
         public static CitizenSyncManager Instance { get; private set; } = null!;
 
-        public static bool IsApplyingRemoteSpawn { get; private set; }
+        public static bool IsApplyingRemoteSpawn { get; internal set; }
 
         private readonly float _syncInterval = 0.08f; // ~12.5 Hz high-frequency snapshot stream
         private float _lastSyncTime;
@@ -111,6 +111,7 @@ namespace RatopiaCoop.Sync
 
         private void OnNetworkDisconnected()
         {
+            ColonyReconciliation.Reset();
             _unitLastSeen.Clear();
             UnitRegistry.Instance.ResetToAutonomous();
         }
@@ -149,6 +150,8 @@ namespace RatopiaCoop.Sync
         {
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
             if (SaveTransferManager.IsWorldLoading) return;
+            try { ColonyReconciliation.Tick(); }
+            catch (Exception ex) { Plugin.Log.LogError($"[Reconcile] Automatic repair failed (will retry): {ex}"); }
 
             // Host broadcasts periodic delta heartbeat
             if (CoopNetManager.Instance.IsHost)
@@ -372,7 +375,8 @@ namespace RatopiaCoop.Sync
             for (int i = 0; i < allUnits.Count; i++)
             {
                 var u = allUnits[i];
-                if (u != null && u.gameObject != null && u.gameObject.activeInHierarchy && u.m_ID != 777 && u.m_ID != 778)
+                if (u != null && u.gameObject != null && u.gameObject.activeInHierarchy && u.m_ID != 777 && u.m_ID != 778 &&
+                    (!(u is GameEnemy) || (u.m_CurHP > 0f && u.m_CharState != CharState.Death)))
                 {
                     _validUnits.Add(u);
                 }
@@ -465,10 +469,10 @@ namespace RatopiaCoop.Sync
             if (animalList == null) return;
 
             _validAnimals.Clear();
-            for (int i = 0; i < animalList.Count && _validAnimals.Count < 60; i++)
+            for (int i = 0; i < animalList.Count; i++)
             {
                 var a = animalList[i];
-                if (a != null && a.gameObject != null && a.gameObject.activeInHierarchy)
+                if (a != null && a.gameObject != null && a.gameObject.activeInHierarchy && a.m_CurHP > 0f && a.m_State != AnimalState.Death)
                 {
                     _validAnimals.Add(a);
                 }
@@ -521,6 +525,8 @@ namespace RatopiaCoop.Sync
         {
             if (SaveTransferManager.IsWorldLoading) return;
             if (GameMgr.Instance == null || GameMgr.Instance._T_UnitMgr == null) return;
+            if (ColonyReconciliation.Handle(type, reader)) return;
+            if (!CoopNetManager.Instance.IsClient) return;
 
             switch (type)
             {
@@ -850,14 +856,8 @@ namespace RatopiaCoop.Sync
                     case NetworkUnitKind.Citizen:
                     default:
                     {
-                        var citizen = unitMgr.MakeCitizen(pos);
-                        if (citizen != null)
-                        {
-                            citizen.m_ID = id.Id;
-                            UnitRegistry.Instance.Register(citizen);
-                            UnitRegistry.Instance.SetControlMode(citizen, BrainControlMode.RemotePuppet);
-                            return citizen;
-                        }
+                        // Only CitizenDetails can create a citizen, with the host's identity.
+                        // Motion packets may arrive before that snapshot; the next heartbeat catches up.
                         break;
                     }
                 }

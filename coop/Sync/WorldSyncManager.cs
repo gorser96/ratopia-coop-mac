@@ -571,6 +571,14 @@ namespace RatopiaCoop.Sync
             }
         }
 
+        public void ReconcileTerrain(int x, int y, TileType type, int att)
+        {
+            if (!CoopNetManager.Instance.IsClient || SaveTransferManager.IsWorldLoading) return;
+            ApplyRemoteTileDestroyed(x, y, false);
+            if (type != TileType.None && type != TileType.Default)
+                ApplyRemoteTileCreated((int)type, x, y, att);
+        }
+
         private void ApplyRemoteTileHpUpdate(int x, int y, bool isWater, float hp, float maxHp)
         {
             var tileMgr = GameMgr.Instance?._TileMgr;

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <NoWarn>SYSLIB0050</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../coop/Sync/CompanionProfile.cs" Link="CompanionProfile.cs" />
+    <Reference Include="Assembly-CSharp" HintPath="$(RatopiaManagedDir)/Assembly-CSharp.dll" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(RatopiaManagedDir)/Newtonsoft.Json.dll" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(RatopiaManagedDir)/UnityEngine.CoreModule.dll" />
+    <Reference Include="UnityEngine" HintPath="$(RatopiaManagedDir)/UnityEngine.dll" />
+    <Reference Include="Utility.Savable.SavableData" HintPath="$(RatopiaManagedDir)/Utility.Savable.SavableData.dll" />
+  </ItemGroup>
+</Project>

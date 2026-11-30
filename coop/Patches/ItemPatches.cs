@@ -265,6 +265,17 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        [HarmonyPatch(typeof(TileObject), nameof(TileObject.DropObject), new Type[] { typeof(TileSt_Info), typeof(int), typeof(GameUnit) })]
+        [HarmonyFinalizer]
+        private static void DropFinalizer(bool __state) => _isInLocalDrop = __state;
+
+        [HarmonyPatch(typeof(Building_Storage), nameof(Building_Storage.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
+        [HarmonyFinalizer]
+        private static void StorageDeliveryFinalizer(Dictionary<TileType, int>? __state)
+        {
+            if (__state != null) _handlingDeliveryInteraction = false;
+        }
+
         [HarmonyPatch(typeof(Building), nameof(Building.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
         [HarmonyPrefix]
         public static void Building_DeliveryInteraction_Prefix(Building __instance, GameUnit _unit, out Dictionary<TileType, int>? __state)
@@ -300,6 +311,13 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        [HarmonyPatch(typeof(Building), nameof(Building.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
+        [HarmonyFinalizer]
+        private static void DeliveryFinalizer(Dictionary<TileType, int>? __state)
+        {
+            if (__state != null) _handlingDeliveryInteraction = false;
+        }
+
         private static void SendDepositedDeltas(Building building, GameUnit unit, Dictionary<TileType, int> before)
         {
             if (building == null || unit == null) return;
@@ -329,6 +347,10 @@ namespace RatopiaCoop.Patches
         {
             _isInStorageWithdrawUi = __state;
         }
+
+        [HarmonyPatch(typeof(StorageUI), "StorageInteraction_Function")]
+        [HarmonyFinalizer]
+        private static void StorageInteractionFinalizer(bool __state) => _isInStorageWithdrawUi = __state;
 
         [HarmonyPatch(typeof(StorageUI), nameof(StorageUI.DropObj_Function))]
         [HarmonyPrefix]
@@ -412,6 +434,10 @@ namespace RatopiaCoop.Patches
         {
             _isInGatherFromBuilding = __state;
         }
+
+        [HarmonyPatch(typeof(QueenCheckBox), nameof(QueenCheckBox.GatherFromBuilding), new Type[] { typeof(TileType), typeof(int) })]
+        [HarmonyFinalizer]
+        private static void GatherFromBuildingFinalizer(bool __state) => _isInGatherFromBuilding = __state;
 
         [HarmonyPatch(typeof(Building), nameof(Building.AddValue), new Type[] { typeof(TileType), typeof(TObjState), typeof(int), typeof(bool) })]
         [HarmonyPrefix]

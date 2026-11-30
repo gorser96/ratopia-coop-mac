@@ -121,18 +121,6 @@ namespace RatopiaCoop.Patches
             return true;
         }
 
-        [HarmonyPatch(typeof(LoadMenuUI), "OnLegacyLoadEvent")]
-        [HarmonyPrefix]
-        public static bool LoadMenuUI_OnLegacyLoadEvent_Prefix()
-        {
-            if (ShouldBlockLocalMenuLoad())
-            {
-                Plugin.Log.LogInfo("[WorldLoadGuardPatches] Blocked LoadMenuUI.OnLegacyLoadEvent while Co-op menu or client session is active.");
-                return false;
-            }
-            return true;
-        }
-
         [HarmonyPatch(typeof(StartSettingsUI), "OnContentsSubmitedEvent", typeof(TypeStartSettingsCategory))]
         [HarmonyPrefix]
         public static bool StartSettingsUI_OnContentsSubmitedEvent_Prefix(TypeStartSettingsCategory typeStartSetting)

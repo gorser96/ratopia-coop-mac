@@ -12,7 +12,11 @@ namespace RatopiaCoop.Network
         public static CoopNetManager Instance { get; private set; } = null!;
 
         public const int DEFAULT_PORT = 7777;
-        public const string CONNECTION_KEY = "RatopiaCoop_v1";
+        public const string CONNECTION_KEY = "RatopiaCoop_v3_reconciliation";
+        private const int ProtocolVersion = 3;
+        private bool _compatible;
+        private float _handshakeDeadline;
+        private string Compatibility => $"{ProtocolVersion}:{Application.version}";
 
         private LiteNetLib.NetManager? _netManager;
         private NetPeer? _serverPeer; // Set on Client
@@ -21,8 +25,8 @@ namespace RatopiaCoop.Network
         public bool IsHost { get; private set; }
         public bool IsClient { get; private set; }
         public bool IsClientActive => IsClient && _serverPeer != null && _serverPeer.ConnectionState != ConnectionState.Disconnected;
-        public bool IsConnected => IsHost ? (_clientPeer != null && _clientPeer.ConnectionState == ConnectionState.Connected) 
-                                          : (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected);
+        public bool IsConnected => _compatible && (IsHost ? (_clientPeer != null && _clientPeer.ConnectionState == ConnectionState.Connected)
+                                          : (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected));
 
         public int Ping => IsHost ? (_clientPeer?.Ping ?? 0) : (_serverPeer?.Ping ?? 0);
         public string StatusMessage { get; set; } = "Offline";
@@ -48,6 +52,11 @@ namespace RatopiaCoop.Network
         private void Update()
         {
             _netManager?.PollEvents();
+            if (!_compatible && _handshakeDeadline > 0 && Time.unscaledTime > _handshakeDeadline)
+            {
+                Stop();
+                StatusMessage = "Compatibility handshake timed out.";
+            }
         }
 
         public bool StartHost(int port = DEFAULT_PORT)
@@ -109,6 +118,11 @@ namespace RatopiaCoop.Network
 
         public void Stop()
         {
+            // Capture the last host-owned inventory before role flags and Queens are cleared.
+            try { Sync.CompanionPersistence.Checkpoint(); }
+            catch (Exception ex) { Plugin.Log.LogError($"[CoopNetManager] Final profile capture failed: {ex}"); }
+            _compatible = false;
+            _handshakeDeadline = 0;
             if (_netManager != null)
             {
                 _netManager.Stop();
@@ -186,11 +200,20 @@ namespace RatopiaCoop.Network
                 StatusMessage = $"Connected to Host ({peer})";
             }
 
-            OnConnectedEvent?.Invoke();
+            _compatible = false;
+            _handshakeDeadline = Time.unscaledTime + 10f;
+            if (IsClient)
+            {
+                var writer = new NetDataWriter();
+                writer.Put(Compatibility);
+                SendPacket(PacketType.HandshakeRequest, writer);
+            }
         }
 
         public void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
+            _compatible = false;
+            _handshakeDeadline = 0;
             Plugin.Log.LogInfo($"[CoopNetManager] Peer disconnected: {peer}, reason: {disconnectInfo.Reason}");
             if (IsHost && _clientPeer == peer)
             {
@@ -213,7 +236,50 @@ namespace RatopiaCoop.Network
             byte typeByte = reader.GetByte();
             PacketType type = (PacketType)typeByte;
 
-            OnPacketReceivedEvent?.Invoke(type, reader);
+            if (type == PacketType.HandshakeRequest || type == PacketType.HandshakeResponse)
+            {
+                try
+                {
+                    if (_compatible || (IsHost != (type == PacketType.HandshakeRequest))) return;
+                    if (reader.GetString(256) != Compatibility)
+                    {
+                        Stop();
+                        StatusMessage = "Incompatible game or co-op protocol version.";
+                        return;
+                    }
+                    if (IsHost)
+                    {
+                        var response = new NetDataWriter();
+                        response.Put(Compatibility);
+                        SendPacket(PacketType.HandshakeResponse, response);
+                    }
+                    _compatible = true;
+                    _handshakeDeadline = 0;
+                    OnConnectedEvent?.Invoke();
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogError($"[CoopNetManager] Handshake failed: {ex}");
+                    Stop();
+                }
+                return;
+            }
+            if (!_compatible) return;
+
+            // Each subscriber gets its own reader. One failed subsystem must not consume
+            // another subsystem's payload or abort PollEvents for all following packets.
+            byte[] payload = new byte[reader.AvailableBytes];
+            reader.GetBytes(payload, payload.Length);
+            var handlers = OnPacketReceivedEvent;
+            if (handlers == null) return;
+            foreach (Action<PacketType, NetDataReader> handler in handlers.GetInvocationList())
+            {
+                try { handler(type, new NetDataReader(payload)); }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogError($"[Network] {type} -> {handler.Method.DeclaringType?.Name}.{handler.Method.Name}: {ex}");
+                }
+            }
         }
 
         public void OnNetworkError(IPEndPoint endPoint, SocketError socketError)

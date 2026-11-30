@@ -37,6 +37,7 @@ namespace RatopiaCoop.Sync
         private float _syncInterval = 1f / 30f; // 30 Hz
         private float _lastSyncTime;
         private float _reviveProgress;
+        private int _companionHealthRevision;
         private const float REVIVE_DURATION = 2.5f;
 
         // BUG FIX #3: Position preservation during scene changes
@@ -86,6 +87,7 @@ namespace RatopiaCoop.Sync
 
         private void Update()
         {
+            CompanionPersistence.Tick();
             // Auto-setup characters when game world is ready AND only when in Co-op mode
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
             {
@@ -120,6 +122,10 @@ namespace RatopiaCoop.Sync
 
         public void SetupQueens()
         {
+            // A transport connection may be established while the client's own campaign
+            // is still on screen. Never create/persist its companion before the host world loads.
+            if (CoopNetManager.Instance?.IsClient == true &&
+                SaveTransferManager.Instance?.HasLoadedHostWorld != true) return;
             if (GameMgr.Instance == null || GameMgr.Instance._T_UnitMgr == null) return;
             var unitMgr = GameMgr.Instance._T_UnitMgr;
             if (unitMgr.m_Queen == null && HostQueen == null) return;
@@ -174,6 +180,16 @@ namespace RatopiaCoop.Sync
             {
                 // Ensure Player 2 Worker unit exists
                 Player2Worker = SpawnOrGetPlayer2Worker(unitMgr, HostQueen);
+                try
+                {
+                    CompanionPersistence.Initialize(Player2Worker, HostQueen);
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogError($"[Companion] Cannot restore companion: {ex}");
+                    CoopNetManager.Instance.Stop();
+                    return;
+                }
 
                 if (CoopNetManager.Instance.IsHost)
                 {
@@ -255,7 +271,8 @@ namespace RatopiaCoop.Sync
         {
             if (worker == null) return;
 
-            worker.m_AccessoryInfo = null; // Worker rat does not wear royal crown
+            if (CompanionPersistence.IsInitialized(worker)) return;
+            worker.m_AccessoryInfo = null; // Initial clone; restored profiles keep their own accessories.
 
             if (worker.m_WeaponInfo != null && worker.m_WeaponInfo.List_Ability == null)
             {
@@ -410,7 +427,20 @@ namespace RatopiaCoop.Sync
             Plugin.Log.LogInfo("[QueenSyncManager] Creating new Player2_Worker unit.");
             // Clone host Queen safely to create Player 2 worker unit
             var hostObj = hostQueen.gameObject;
-            GameObject workerObj = Instantiate(hostObj, hostObj.transform.parent);
+            GameObject workerObj;
+            // Awake awards colony-wide starting trait bonuses even on a cloned Queen.
+            // Undo those awards; copying a hero is not starting a second campaign.
+            int startRp = GameMgr.Instance._EditorMgr.StartRp;
+            int rerolls = GameMgr.Instance._SysMgr.m_ProsReroll;
+            try
+            {
+                workerObj = Instantiate(hostObj, hostObj.transform.parent);
+            }
+            finally
+            {
+                GameMgr.Instance._EditorMgr.StartRp = startRp;
+                GameMgr.Instance._SysMgr.m_ProsReroll = rerolls;
+            }
 
             // Re-ensure host object remains active
             hostObj.SetActive(true);
@@ -614,6 +644,7 @@ namespace RatopiaCoop.Sync
 
             // Equipped weapon name
             writer.Put(LocalCharacter.m_WeaponName.ToString());
+            writer.Put(_companionHealthRevision);
 
             CoopNetManager.Instance.SendPacket(PacketType.PlayerPosition, writer, DeliveryMethod.ReliableOrdered);
         }
@@ -625,6 +656,8 @@ namespace RatopiaCoop.Sync
             writer.Put(characterId);
             writer.Put(curHp);
             writer.Put(maxHp);
+            if (CoopNetManager.Instance.IsHost && characterId == 778) _companionHealthRevision++;
+            writer.Put(_companionHealthRevision);
             CoopNetManager.Instance.SendPacket(PacketType.PlayerHealthUpdate, writer, DeliveryMethod.ReliableOrdered);
         }
 
@@ -821,6 +854,12 @@ namespace RatopiaCoop.Sync
             return IsLocalDowned && IsRemoteDowned;
         }
 
+        public void RestoreCompanionDowned(bool downed)
+        {
+            if (CoopNetManager.Instance.IsHost) IsRemoteDowned = downed;
+            else IsLocalDowned = downed;
+        }
+
         public void ReviveCharacter(T_Queen character)
         {
             if (character == LocalCharacter)
@@ -836,6 +875,8 @@ namespace RatopiaCoop.Sync
                 IsRemoteDowned = false;
                 RemoteCharacter.m_CurHP = RemoteCharacter.GetMaxHP() * 0.45f;
                 RemoteCharacter.SetCharState(CharState.None);
+                if (CoopNetManager.Instance.IsHost)
+                    SendPlayerHealthUpdate(RemoteCharacter.m_ID, RemoteCharacter.m_CurHP, RemoteCharacter.GetMaxHP());
             }
         }
 
@@ -877,6 +918,11 @@ namespace RatopiaCoop.Sync
 
         private void HandlePacket(PacketType type, NetDataReader reader)
         {
+            if (type == PacketType.CompanionProgress)
+            {
+                CompanionPersistence.Receive(reader);
+                return;
+            }
             if (type == PacketType.PlayerPosition)
             {
                 float x = reader.GetFloat();
@@ -888,11 +934,16 @@ namespace RatopiaCoop.Sync
                 float curHp = reader.GetFloat();
                 string animName = reader.GetString();
                 string weaponNameStr = reader.GetString();
+                int healthRevision = reader.GetInt();
 
-                IsRemoteDowned = isDowned;
+                bool acceptHealth = !CoopNetManager.Instance.IsHost || healthRevision == _companionHealthRevision;
+                if (acceptHealth) IsRemoteDowned = isDowned;
                 if (RemoteCharacter != null)
                 {
-                    RemoteCharacter.m_CurHP = curHp;
+                    // The host owns the client's HP. A stale position packet must not
+                    // undo an authoritative hit/heal that has not reached the client yet.
+                    if (acceptHealth && !float.IsNaN(curHp) && !float.IsInfinity(curHp))
+                        RemoteCharacter.m_CurHP = Mathf.Clamp(curHp, 0f, RemoteCharacter.GetMaxHP());
 
                     // Sync equipped weapon visually
                     if (Enum.TryParse<WeaponName>(weaponNameStr, out var wName) && RemoteCharacter.m_WeaponName != wName)
@@ -944,6 +995,11 @@ namespace RatopiaCoop.Sync
                 int characterId = reader.GetInt();
                 float newHp = reader.GetFloat();
                 float maxHp = reader.GetFloat();
+                int healthRevision = reader.GetInt();
+
+                // Client HP reports can precede receipt of a host hit and are not acknowledgments.
+                if (CoopNetManager.Instance.IsHost) return;
+                if (characterId == 778) _companionHealthRevision = healthRevision;
 
                 if (LocalCharacter != null && LocalCharacter.m_ID == characterId)
                 {
@@ -1003,7 +1059,7 @@ namespace RatopiaCoop.Sync
 
         private void HandleConnected()
         {
-            SetupQueens();
+            if (CoopNetManager.Instance.IsHost) SetupQueens();
             SendLocalProfile();
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsClient)
             {
@@ -1014,6 +1070,8 @@ namespace RatopiaCoop.Sync
 
         private void HandleDisconnected()
         {
+            CompanionPersistence.Disconnect();
+            _companionHealthRevision = 0;
             Plugin.Log.LogInfo("[QueenSyncManager] Disconnected. Cleaning up characters to prevent duplication on reconnect.");
 
             // BUG FIX #1: Destroy Player2Worker GameObject cleanly to prevent duplication or dangling MEC coroutines

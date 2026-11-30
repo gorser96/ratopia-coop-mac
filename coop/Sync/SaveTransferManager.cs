@@ -19,6 +19,7 @@ namespace RatopiaCoop.Sync
     public class SaveTransferManager : MonoBehaviour
     {
         public static SaveTransferManager Instance { get; private set; } = null!;
+        public bool HasLoadedHostWorld { get; private set; }
 
         public const int CHUNK_SIZE = 16384; // 16 KB chunks
 
@@ -139,8 +140,12 @@ namespace RatopiaCoop.Sync
 
         private void HandleConnected()
         {
+            HasLoadedHostWorld = false;
             if (CoopNetManager.Instance.IsHost)
             {
+                // Capture/restore the companion before serializing the live world.
+                QueenSyncManager.Instance?.SetupQueens();
+                if (!CoopNetManager.Instance.IsConnected) return;
                 Plugin.Log.LogInfo("[SaveTransferManager] Client connected. Pausing world and preparing in-memory save transfer...");
                 StartHostSaveTransfer();
             }
@@ -148,6 +153,7 @@ namespace RatopiaCoop.Sync
 
         private void HandleDisconnected()
         {
+            HasLoadedHostWorld = false;
             IsTransferring = false;
             IsSuppressingPauseSync = false;
             ClearPendingClientWorld();
@@ -486,11 +492,13 @@ namespace RatopiaCoop.Sync
             }
 
             Plugin.Log.LogInfo("[SaveTransferManager] Game scene & LoadSettingC 100% finished! Setting up co-op characters and notifying host...");
-            QueenSyncManager.Instance?.SetupQueens();
-            CitizenSyncManager.Instance?.MarkExistingUnitsAsPuppets();
-
             ClearPendingClientWorld();
             IsTransferring = false; // Loading fully complete on client
+            HasLoadedHostWorld = true;
+            QueenSyncManager.Instance?.SetupQueens();
+            if (!CoopNetManager.Instance.IsConnected ||
+                !CompanionPersistence.IsInitialized(QueenSyncManager.Instance?.Player2Worker)) yield break;
+            CitizenSyncManager.Instance?.MarkExistingUnitsAsPuppets();
             NetDataWriter readyWriter = new NetDataWriter();
             CoopNetManager.Instance.SendPacket(PacketType.ClientReady, readyWriter, DeliveryMethod.ReliableOrdered);
         }
