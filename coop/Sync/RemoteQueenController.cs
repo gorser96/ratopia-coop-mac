@@ -71,7 +71,14 @@ namespace RatopiaCoop.Sync
 
                 // Direction and weapon
                 Queen.FlipX(facingRight);
-                Queen.m_WeaponOn = weaponOn;
+                if (Queen.m_WeaponOn != weaponOn)
+                {
+                    Queen.m_WeaponOn = weaponOn;
+                    if (weaponOn)
+                        Queen.WeaponUpdate(Queen.m_WeaponName, Queen.m_SheidName);
+                    else
+                        Queen.RemoveWeapon();
+                }
 
                 // Spine Animation fallback
                 if (string.IsNullOrEmpty(animName))

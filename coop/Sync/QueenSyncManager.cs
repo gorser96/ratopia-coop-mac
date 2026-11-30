@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using MEC;
@@ -418,6 +419,16 @@ namespace RatopiaCoop.Sync
             var worker = workerObj.GetComponent<T_Queen>();
             worker.m_ID = 778;
             worker.m_UnitName = "Worker Rat";
+            // Awake clears equipment on the cloned Queen; Unity also cannot preserve
+            // the database-backed ItemInfo objects. Restore them explicitly once.
+            worker.m_WeaponInfo = hostQueen.m_WeaponInfo ?? GameMgr.Instance._DB_Mgr.List_WeaponDB[0];
+            worker.m_ClothesInfo = hostQueen.m_ClothesInfo;
+            worker.m_QueenCharacterInfo = hostQueen.m_QueenCharacterInfo;
+            worker.List_MyWeapon = new List<int>(hostQueen.List_MyWeapon);
+            worker.List_MyClothes = new List<int>(hostQueen.List_MyClothes);
+            worker.List_MyAccessory = new List<int>();
+            if (!worker.List_MyWeapon.Contains(worker.m_WeaponInfo.Index))
+                worker.List_MyWeapon.Add(worker.m_WeaponInfo.Index);
             SanitizeQueenSerializableFields(worker, hostQueen);
             worker.transform.position = FindSafeStandPosition(hostQueen.transform.position);
             worker.Tf = worker.transform;
@@ -486,6 +497,9 @@ namespace RatopiaCoop.Sync
                 try
                 {
                     worker.m_Spine.Initialize(true);
+                    // Initialize(true) replaces the skeleton: re-create the skin against
+                    // that skeleton before weapon attachments or inventory previews use it.
+                    worker.SetSkin(PlayDataMgr.Instance.StartSettingsData.PlayableData, false);
                     worker.m_Spine.Update(0f);
                     worker.m_Spine.AnimationState?.SetAnimation(0, "Idle", true);
                     RebindQueenSpineEvents(worker);
@@ -884,6 +898,7 @@ namespace RatopiaCoop.Sync
                     if (Enum.TryParse<WeaponName>(weaponNameStr, out var wName) && RemoteCharacter.m_WeaponName != wName)
                     {
                         RemoteCharacter.WeaponUpdate(wName, RemoteCharacter.m_SheidName);
+                        if (!weaponOn) RemoteCharacter.RemoveWeapon();
                     }
                 }
 

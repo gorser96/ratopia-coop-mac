@@ -967,6 +967,11 @@ namespace RatopiaUnitBrain.Puppeteer
             var anim = unit.m_Spine.Skeleton.Data.FindAnimation(animName);
             if (anim != null)
             {
+                // Task updates and heartbeats often repeat the same animation. Restarting
+                // its track also restarts animation SFX, creating a continuous effect sound.
+                var current = unit.m_Spine.AnimationState.GetCurrent(0);
+                if (current?.Animation == anim && current.Loop == loop && (loop || !current.IsComplete))
+                    return true;
                 unit.m_Spine.AnimationState.SetAnimation(0, anim, loop);
                 return true;
             }
