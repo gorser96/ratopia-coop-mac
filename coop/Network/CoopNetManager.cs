@@ -12,10 +12,11 @@ namespace RatopiaCoop.Network
         public static CoopNetManager Instance { get; private set; } = null!;
 
         public const int DEFAULT_PORT = 7777;
-        public const string CONNECTION_KEY = "RatopiaCoop_v3_reconciliation";
-        private const int ProtocolVersion = 3;
+        public const string CONNECTION_KEY = "RatopiaCoop_v4_recovery";
+        private const int ProtocolVersion = 4;
         private bool _compatible;
         private float _handshakeDeadline;
+        private bool _stopping;
         private string Compatibility => $"{ProtocolVersion}:{Application.version}";
 
         private LiteNetLib.NetManager? _netManager;
@@ -23,6 +24,7 @@ namespace RatopiaCoop.Network
         private NetPeer? _clientPeer; // Set on Host
 
         public bool IsHost { get; private set; }
+        public int SessionGeneration { get; private set; }
         public bool IsClient { get; private set; }
         public bool IsClientActive => IsClient && _serverPeer != null && _serverPeer.ConnectionState != ConnectionState.Disconnected;
         public bool IsConnected => _compatible && (IsHost ? (_clientPeer != null && _clientPeer.ConnectionState == ConnectionState.Connected)
@@ -62,6 +64,7 @@ namespace RatopiaCoop.Network
         public bool StartHost(int port = DEFAULT_PORT)
         {
             Stop();
+            if (Sync.SaveTransferManager.IsClientWorld) return false;
 
             _netManager = new LiteNetLib.NetManager(this)
             {
@@ -92,6 +95,7 @@ namespace RatopiaCoop.Network
         public bool Connect(string hostIp, int port = DEFAULT_PORT)
         {
             Stop();
+            if (Sync.SaveTransferManager.IsClientWorld) return false;
 
             _netManager = new LiteNetLib.NetManager(this)
             {
@@ -118,23 +122,31 @@ namespace RatopiaCoop.Network
 
         public void Stop()
         {
-            // Capture the last host-owned inventory before role flags and Queens are cleared.
-            try { Sync.CompanionPersistence.Checkpoint(); }
-            catch (Exception ex) { Plugin.Log.LogError($"[CoopNetManager] Final profile capture failed: {ex}"); }
-            _compatible = false;
-            _handshakeDeadline = 0;
-            if (_netManager != null)
+            if (_stopping) return;
+            _stopping = true;
+            try
             {
-                _netManager.Stop();
-                _netManager = null;
-            }
+                bool hadSession = _netManager != null || _serverPeer != null || _clientPeer != null || IsHost || IsClient;
+                SessionGeneration++;
+                // Capture the last host-owned inventory before role flags and Queens are cleared.
+                try { Sync.CompanionPersistence.Checkpoint(); }
+                catch (Exception ex) { Plugin.Log.LogError($"[CoopNetManager] Final profile capture failed: {ex}"); }
+                _compatible = false;
+                _handshakeDeadline = 0;
+                if (_netManager != null)
+                {
+                    _netManager.Stop();
+                    _netManager = null;
+                }
 
-            _serverPeer = null;
-            _clientPeer = null;
-            IsHost = false;
-            IsClient = false;
-            StatusMessage = "Offline";
-            OnDisconnectedEvent?.Invoke();
+                _serverPeer = null;
+                _clientPeer = null;
+                IsHost = false;
+                IsClient = false;
+                StatusMessage = "Offline";
+                if (hadSession) OnDisconnectedEvent?.Invoke();
+            }
+            finally { _stopping = false; }
         }
 
         public void SendPacket(PacketType type, NetDataWriter writer, DeliveryMethod deliveryMethod = DeliveryMethod.ReliableOrdered)
@@ -212,6 +224,8 @@ namespace RatopiaCoop.Network
 
         public void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
+            if (_stopping) return;
+            SessionGeneration++;
             _compatible = false;
             _handshakeDeadline = 0;
             Plugin.Log.LogInfo($"[CoopNetManager] Peer disconnected: {peer}, reason: {disconnectInfo.Reason}");

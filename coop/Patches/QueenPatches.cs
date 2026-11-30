@@ -449,8 +449,14 @@ namespace RatopiaCoop.Patches
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
             {
                 var queenMgr = QueenSyncManager.Instance;
-                if (queenMgr != null && !queenMgr.IsBothDown())
+                if (queenMgr != null && !queenMgr.IsApplyingDefeat)
                 {
+                    if (_key == -999 || _key == -1999)
+                    {
+                        if (CoopNetManager.Instance.IsHost) queenMgr.EndSessionDefeat(_key);
+                        return false;
+                    }
+                    if (queenMgr.IsDefeated) return false;
                     queenMgr.SetDowned(__instance);
                     return false; // Prevent game over trigger
                 }

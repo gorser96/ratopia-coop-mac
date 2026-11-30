@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../coop/Sync/CompanionProfile.cs" Link="CompanionProfile.cs" />
+    <Compile Include="../../coop/Sync/SessionTransferState.cs" Link="SessionTransferState.cs" />
     <Reference Include="Assembly-CSharp" HintPath="$(RatopiaManagedDir)/Assembly-CSharp.dll" />
     <Reference Include="Newtonsoft.Json" HintPath="$(RatopiaManagedDir)/Newtonsoft.Json.dll" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(RatopiaManagedDir)/UnityEngine.CoreModule.dll" />

@@ -16,6 +16,7 @@ namespace RatopiaCoop.Patches
         #region Game Pause & Speed Synchronization
         private static bool ShouldSuppressGameplayPause()
         {
+            if (QueenSyncManager.Instance?.IsDefeated == true) return false;
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected)
                 return false;
             if (SaveTransferManager.IsWorldLoading)
@@ -80,21 +81,23 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        [HarmonyPatch(typeof(SystemMgr), nameof(SystemMgr.SetTimeScale), new System.Type[] { typeof(float) })]
+        [HarmonyPrefix]
+        private static bool SetTimeScalePrefix()
+        {
+            return _isApplyingNetworkPause || CoopNetManager.Instance?.IsConnected != true || !CoopNetManager.Instance.IsClient;
+        }
+
         public static void ApplyNetworkPause(bool pause, float timeScale)
         {
             if (GameMgr.Instance == null || GameMgr.Instance._SysMgr == null) return;
             var sys = GameMgr.Instance._SysMgr;
 
-            if (pause && ShouldSuppressGameplayPause())
-            {
-                pause = false;
-            }
-
             try
             {
                 _isApplyingNetworkPause = true;
                 float curScale = Traverse.Create(sys).Field<float>("m_TimeScale").Value;
-                if (!pause && timeScale > 0.01f && Mathf.Abs(curScale - timeScale) > 0.01f)
+                if (timeScale > 0.01f && Mathf.Abs(curScale - timeScale) > 0.01f)
                 {
                     sys.SetTimeScale(timeScale);
                 }
@@ -121,7 +124,7 @@ namespace RatopiaCoop.Patches
         public static bool PlayDataMgr_Save_Prefix()
         {
             // Protect client player from overwriting their local campaign saves with host world data
-            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
+            if (SaveTransferManager.IsClientWorld || (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient))
             {
                 Plugin.Log.LogWarning("[SystemPatches] Client save attempt blocked. Only Host can save the world.");
                 ChatManager.Instance?.AddMessage("SYSTEM", "Saving is disabled while connected. The Host manages world saves.");

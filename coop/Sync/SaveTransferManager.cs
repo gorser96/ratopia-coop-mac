@@ -13,6 +13,8 @@ using Utility;
 using Utility.Data;
 using Utility.IO;
 using Utility.UI;
+using HarmonyLib;
+using RatopiaCoop.Patches;
 
 namespace RatopiaCoop.Sync
 {
@@ -20,6 +22,16 @@ namespace RatopiaCoop.Sync
     {
         public static SaveTransferManager Instance { get; private set; } = null!;
         public bool HasLoadedHostWorld { get; private set; }
+        public static bool IsClientWorld { get; private set; }
+        public TransferPhase Phase => _transfer.Phase;
+        private readonly SessionTransferState _transfer = new SessionTransferState();
+        private bool _savedPause;
+        private float _savedSpeed;
+        private bool _hasHostPause;
+        private bool _savedAutosave;
+        private bool _hasAutosave;
+        private bool[]? _receivedChunks;
+        private string? _temporaryPath;
 
         public const int CHUNK_SIZE = 16384; // 16 KB chunks
 
@@ -140,7 +152,18 @@ namespace RatopiaCoop.Sync
 
         private void HandleConnected()
         {
+            StopAllCoroutines();
             HasLoadedHostWorld = false;
+            if (!_hasAutosave)
+            {
+                _savedAutosave = SaveLoadConfigure.USE_AUTOSAVE;
+                _hasAutosave = true;
+            }
+            if (CoopNetManager.Instance.IsClient)
+            {
+                SaveLoadConfigure.USE_AUTOSAVE = false;
+                _transfer.Begin(string.Empty, TransferPhase.AwaitingSnapshot, Time.realtimeSinceStartup, 60);
+            }
             if (CoopNetManager.Instance.IsHost)
             {
                 // Capture/restore the companion before serializing the live world.
@@ -153,28 +176,95 @@ namespace RatopiaCoop.Sync
 
         private void HandleDisconnected()
         {
+            StopAllCoroutines();
+            _transfer.End();
             HasLoadedHostWorld = false;
             IsTransferring = false;
             IsSuppressingPauseSync = false;
+            _clientReceiveBuffer = null;
+            _receivedChunks = null;
             ClearPendingClientWorld();
-            // Ensure world is unpaused on Host if client disconnects during transfer
-            if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null)
+            CleanupTemporaryFile();
+            RestoreHostClock();
+            if (IsClientWorld)
             {
-                GameMgr.Instance._SysMgr.SystemPause(false);
+                // Keep save protection until the foreign scene has actually gone away.
+                SaveLoadConfigure.USE_AUTOSAVE = false;
+                StartCoroutine(ReturnClientToTitle());
             }
+            else RestoreAutosave();
+        }
+
+        private void Update()
+        {
+            if (_transfer.Expired(Time.realtimeSinceStartup)) Fail($"Timeout during {_transfer.Phase}.");
+        }
+
+        private void Fail(string reason)
+        {
+            Plugin.Log.LogError($"[SaveTransferManager] {reason}");
+            StatusMessage = reason;
+            CoopNetManager.Instance.Stop();
+            _transfer.End(true);
+            CoopNetManager.Instance.StatusMessage = reason;
+        }
+
+        private void RestoreAutosave()
+        {
+            if (!_hasAutosave) return;
+            SaveLoadConfigure.USE_AUTOSAVE = _savedAutosave;
+            _hasAutosave = false;
+        }
+
+        private IEnumerator ReturnClientToTitle()
+        {
+            yield return null; // Allow all disconnect subscribers to clean up the Queens first.
+            if (!IsClientWorld) yield break;
+            MEC.Timing.KillCoroutines();
+            PlayDataMgr.Instance.IsLoadGame = false;
+            FadeMgr.Hide();
+            SceneManager.LoadScene(SceneConfigure.SCENE_TITLE);
+            while (SceneManager.GetActiveScene().name != SceneConfigure.SCENE_TITLE) yield return null;
+            IsClientWorld = false;
+            FadeMgr.Hide();
             Time.timeScale = 1f;
+            RestoreAutosave();
+        }
+
+        private void CleanupTemporaryFile()
+        {
+            if (_temporaryPath == null) return;
+            try { if (File.Exists(_temporaryPath)) File.Delete(_temporaryPath); }
+            catch (Exception ex) { Plugin.Log.LogWarning($"[SaveTransferManager] Temp cleanup: {ex.Message}"); }
+            _temporaryPath = null;
+        }
+
+        private void RestoreHostClock()
+        {
+            if (!_hasHostPause) return;
+            _hasHostPause = false;
+            SystemPatches.ApplyNetworkPause(_savedPause, _savedSpeed);
         }
 
         public void StartHostSaveTransfer()
         {
-            if (PlayDataMgr.Instance == null || PlayDataMgr.Instance.m_GameData == null)
+            if (CoopNetManager.Instance?.IsHost != true || !CoopNetManager.Instance.IsConnected || IsTransferring) return;
+            if (PlayDataMgr.Instance == null || PlayDataMgr.Instance.m_GameData == null ||
+                SceneManager.GetActiveScene().name != SceneConfigure.SCENE_GAME ||
+                GameMgr.Instance?._TileMgr == null || GameMgr.Instance._TileMgr.m_MapLoading ||
+                GameMgr.Instance._TileMgr.m_GameLoading)
             {
-                Plugin.Log.LogWarning("[SaveTransferManager] Cannot transfer save: PlayDataMgr game data is null.");
+                Fail("Cannot transfer save: world data is missing.");
                 return;
             }
 
             try
             {
+                _transfer.Begin(Guid.NewGuid().ToString("N"), TransferPhase.Sending, Time.realtimeSinceStartup, 180);
+                var sys = GameMgr.Instance._SysMgr;
+                _savedPause = sys.IsGamePause();
+                _savedSpeed = Traverse.Create(sys).Field<float>("m_TimeScale").Value;
+                _hasHostPause = true;
                 IsTransferring = true;
                 StatusMessage = "Pausing world and generating snapshot...";
 
@@ -211,13 +301,13 @@ namespace RatopiaCoop.Sync
                 else
                 {
                     Plugin.Log.LogError("[SaveTransferManager] Failed to serialize D_Data into memory zip.");
-                    IsTransferring = false;
+                    Fail("Could not serialize host world.");
                 }
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogError($"[SaveTransferManager] Error during save transfer: {ex}");
-                IsTransferring = false;
+                Fail($"Could not transfer host world: {ex.Message}");
             }
         }
 
@@ -256,6 +346,7 @@ namespace RatopiaCoop.Sync
 
             // 1. Send Start packet
             NetDataWriter startWriter = new NetDataWriter();
+            startWriter.Put(_transfer.Id);
             startWriter.Put(totalBytes);
             startWriter.Put(totalChunks);
             CoopNetManager.Instance.SendPacket(PacketType.SaveTransferStart, startWriter, DeliveryMethod.ReliableOrdered);
@@ -267,6 +358,7 @@ namespace RatopiaCoop.Sync
                 int count = Mathf.Min(CHUNK_SIZE, totalBytes - offset);
 
                 NetDataWriter chunkWriter = new NetDataWriter();
+                chunkWriter.Put(_transfer.Id);
                 chunkWriter.Put(i);
                 chunkWriter.Put(count);
                 chunkWriter.Put(data, offset, count);
@@ -276,22 +368,43 @@ namespace RatopiaCoop.Sync
 
             // 3. Send Complete packet
             NetDataWriter completeWriter = new NetDataWriter();
+            completeWriter.Put(_transfer.Id);
             CoopNetManager.Instance.SendPacket(PacketType.SaveTransferComplete, completeWriter, DeliveryMethod.ReliableOrdered);
 
             StatusMessage = "World snapshot sent. Waiting for Client to load...";
+            _transfer.Move(TransferPhase.AwaitingReady, Time.realtimeSinceStartup, 180);
             Plugin.Log.LogInfo("[SaveTransferManager] World snapshot transfer completed. Waiting for ClientReady.");
         }
 
         private void HandlePacket(PacketType type, NetDataReader reader)
         {
+            if (type != PacketType.SaveTransferStart && type != PacketType.SaveTransferChunk &&
+                type != PacketType.SaveTransferComplete && type != PacketType.ClientReady) return;
+            try { HandleTransferPacket(type, reader); }
+            catch (Exception ex) { Fail($"Invalid world transfer: {ex.Message}"); }
+        }
+
+        private void HandleTransferPacket(PacketType type, NetDataReader reader)
+        {
             switch (type)
             {
                 case PacketType.SaveTransferStart:
                 {
+                    if (!CoopNetManager.Instance.IsClient) return;
+                    string id = reader.GetString(64);
+                    if (string.IsNullOrEmpty(id)) throw new InvalidDataException("Missing transfer ID.");
+                    StopAllCoroutines();
+                    CleanupTemporaryFile();
+                    _transfer.Begin(id, TransferPhase.Receiving, Time.realtimeSinceStartup, 180);
+                    HasLoadedHostWorld = false;
                     ClearPendingClientWorld();
                     _totalBytesExpected = reader.GetInt();
                     _totalChunksExpected = reader.GetInt();
+                    if (_totalBytesExpected <= 0 || _totalBytesExpected > 128 * 1024 * 1024 ||
+                        _totalChunksExpected != (_totalBytesExpected + CHUNK_SIZE - 1) / CHUNK_SIZE)
+                        throw new InvalidDataException("Invalid world snapshot dimensions.");
                     _clientReceiveBuffer = new byte[_totalBytesExpected];
+                    _receivedChunks = new bool[_totalChunksExpected];
                     _chunksReceived = 0;
                     IsTransferring = true;
                     TransferProgress = 0f;
@@ -301,10 +414,14 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.SaveTransferChunk:
                 {
+                    if (!CoopNetManager.Instance.IsClient || !_transfer.Matches(reader.GetString(64), TransferPhase.Receiving)) return;
                     if (_clientReceiveBuffer == null) return;
 
                     int chunkIndex = reader.GetInt();
                     int count = reader.GetInt();
+                    if (chunkIndex < 0 || chunkIndex >= _totalChunksExpected || count != Math.Min(CHUNK_SIZE,
+                        _totalBytesExpected - chunkIndex * CHUNK_SIZE) || reader.AvailableBytes != count)
+                        throw new InvalidDataException("Invalid snapshot chunk.");
                     byte[] chunkBytes = new byte[count];
                     reader.GetBytes(chunkBytes, count);
 
@@ -312,7 +429,7 @@ namespace RatopiaCoop.Sync
                     if (offset + count <= _clientReceiveBuffer.Length)
                     {
                         Buffer.BlockCopy(chunkBytes, 0, _clientReceiveBuffer, offset, count);
-                        _chunksReceived++;
+                        if (!_receivedChunks![chunkIndex]) { _receivedChunks[chunkIndex] = true; _chunksReceived++; }
                         TransferProgress = (float)_chunksReceived / _totalChunksExpected;
                         StatusMessage = $"Downloading world: {(int)(TransferProgress * 100)}%";
                     }
@@ -320,6 +437,9 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.SaveTransferComplete:
                 {
+                    if (!CoopNetManager.Instance.IsClient || !_transfer.Matches(reader.GetString(64), TransferPhase.Receiving)) return;
+                    if (_chunksReceived != _totalChunksExpected) throw new InvalidDataException("Incomplete world snapshot.");
+                    _transfer.Move(TransferPhase.Loading, Time.realtimeSinceStartup, 180);
                     if (_clientReceiveBuffer == null) return;
 
                     Plugin.Log.LogInfo("[SaveTransferManager] World snapshot received in full! Unpacking and loading...");
@@ -331,8 +451,10 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.ClientReady:
                 {
+                    if (!CoopNetManager.Instance.IsHost || !_transfer.Matches(reader.GetString(64), TransferPhase.AwaitingReady)) return;
                     Plugin.Log.LogInfo("[SaveTransferManager] Client is fully loaded in game! Resuming co-op gameplay!");
                     IsTransferring = false;
+                    _transfer.Move(TransferPhase.Playing, Time.realtimeSinceStartup, 0);
                     QueenSyncManager.Instance?.SetupQueens();
                     WorldSyncManager.Instance?.SendWorldObjectBatch();
                     ItemSyncManager.Instance?.SendFullReconciliation();
@@ -343,9 +465,9 @@ namespace RatopiaCoop.Sync
                     {
                         if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null)
                         {
-                            GameMgr.Instance._SysMgr.SystemPause(false);
+                            SystemPatches.ApplyNetworkPause(_savedPause, _savedSpeed);
                         }
-                        Time.timeScale = 1f;
+                        _hasHostPause = false;
                     }
                     finally
                     {
@@ -354,8 +476,8 @@ namespace RatopiaCoop.Sync
 
                     // Send single authoritative unpause packet to Client
                     NetDataWriter unpauseWriter = new NetDataWriter();
-                    unpauseWriter.Put(false);
-                    unpauseWriter.Put(1f);
+                    unpauseWriter.Put(_savedPause);
+                    unpauseWriter.Put(_savedSpeed);
                     CoopNetManager.Instance.SendPacket(PacketType.GamePause, unpauseWriter, DeliveryMethod.ReliableOrdered);
 
                     ChatManager.Instance?.AddMessage("SYSTEM", "Player 2 joined! World resumed.");
@@ -366,7 +488,8 @@ namespace RatopiaCoop.Sync
 
         private void ApplyDownloadedSave(byte[] saveBytes)
         {
-            string tempZipPath = Path.Combine(Path.GetTempPath(), $"Ratopia_Coop_Sync_{Process.GetCurrentProcess().Id}.zip");
+            string tempZipPath = Path.Combine(Path.GetTempPath(), $"Ratopia_Coop_Sync_{Process.GetCurrentProcess().Id}_{_transfer.Id}.zip");
+            _temporaryPath = tempZipPath;
             try
             {
                 D_Data? loadedData = ExtractDataFromZipBytes(saveBytes);
@@ -383,6 +506,7 @@ namespace RatopiaCoop.Sync
                     FadeMgr.Hide();
 
                     PlayDataMgr.Instance.BeforeLoad();
+                    IsClientWorld = true;
                     SaveLoadAsyncData.Dispose();
                     LedgerSheetManager.Dispose();
                     ActionLogManager.Dispose();
@@ -415,20 +539,18 @@ namespace RatopiaCoop.Sync
                     }
 
                     // Wait until scene is loaded and GameMgr + LoadMgr.LoadSettingC are completely ready, then notify host
-                    StartCoroutine(WaitForSceneLoadedAndNotify(tempZipPath));
+                    StartCoroutine(WaitForSceneLoadedAndNotify(tempZipPath, _transfer.Generation, _transfer.Id));
                 }
                 else
                 {
                     Plugin.Log.LogError("[SaveTransferManager] Failed to deserialize .dat from downloaded save bytes.");
-                    ClearPendingClientWorld();
-                    IsTransferring = false;
+                    Fail("Could not deserialize host world.");
                 }
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogError($"[SaveTransferManager] Error applying downloaded save: {ex}");
-                ClearPendingClientWorld();
-                IsTransferring = false;
+                Fail($"Could not load host world: {ex.Message}");
             }
         }
 
@@ -460,7 +582,7 @@ namespace RatopiaCoop.Sync
             return null;
         }
 
-        private IEnumerator WaitForSceneLoadedAndNotify(string tempZipPath)
+        private IEnumerator WaitForSceneLoadedAndNotify(string tempZipPath, int generation, string id)
         {
             // Wait using unscaled realtime (since Time.timeScale may be 0f during pause)
             // until GameScene is active AND MakeMapC + LoadMgr.LoadSettingC (PlayDataMgr.Instance.IsLoadGame) have 100% finished
@@ -473,11 +595,13 @@ namespace RatopiaCoop.Sync
                    GameMgr.Instance._TileMgr.m_GameLoading ||
                    (PlayDataMgr.Instance != null && PlayDataMgr.Instance.IsLoadGame))
             {
+                if (_transfer.Generation != generation || !CoopNetManager.Instance.IsConnected) yield break;
                 yield return new WaitForSecondsRealtime(0.2f);
             }
 
             // Extra 0.3s realtime settle buffer after LoadSettingC finishes
             yield return new WaitForSecondsRealtime(0.3f);
+            if (_transfer.Generation != generation || !CoopNetManager.Instance.IsConnected) yield break;
 
             try
             {
@@ -497,9 +621,15 @@ namespace RatopiaCoop.Sync
             HasLoadedHostWorld = true;
             QueenSyncManager.Instance?.SetupQueens();
             if (!CoopNetManager.Instance.IsConnected ||
-                !CompanionPersistence.IsInitialized(QueenSyncManager.Instance?.Player2Worker)) yield break;
+                !CompanionPersistence.IsInitialized(QueenSyncManager.Instance?.Player2Worker))
+            {
+                if (CoopNetManager.Instance.IsConnected) Fail("Companion initialization did not finish.");
+                yield break;
+            }
             CitizenSyncManager.Instance?.MarkExistingUnitsAsPuppets();
+            _transfer.Move(TransferPhase.Playing, Time.realtimeSinceStartup, 0);
             NetDataWriter readyWriter = new NetDataWriter();
+            readyWriter.Put(id);
             CoopNetManager.Instance.SendPacket(PacketType.ClientReady, readyWriter, DeliveryMethod.ReliableOrdered);
         }
 

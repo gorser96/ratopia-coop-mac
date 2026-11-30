@@ -31,6 +31,7 @@ namespace RatopiaCoop.Network
         CitizenAssignment = 0x2C,
         TerrainReconcile = 0x2D,
         EnemyRoster = 0x2E,
+        SessionDefeat = 0x2F,
 
         // Orders & Blueprints (0x30 - 0x3F)
         OrderDigArea = 0x30,

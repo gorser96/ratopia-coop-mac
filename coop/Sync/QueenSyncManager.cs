@@ -38,6 +38,8 @@ namespace RatopiaCoop.Sync
         private float _lastSyncTime;
         private float _reviveProgress;
         private int _companionHealthRevision;
+        public bool IsDefeated { get; private set; }
+        public bool IsApplyingDefeat { get; private set; }
         private const float REVIVE_DURATION = 2.5f;
 
         // BUG FIX #3: Position preservation during scene changes
@@ -88,6 +90,8 @@ namespace RatopiaCoop.Sync
         private void Update()
         {
             CompanionPersistence.Tick();
+            if (CoopNetManager.Instance?.IsHost == true && CoopNetManager.Instance.IsConnected &&
+                !SaveTransferManager.IsWorldLoading && IsBothDown() && !IsDefeated) EndSessionDefeat(0);
             // Auto-setup characters when game world is ready AND only when in Co-op mode
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
             {
@@ -854,6 +858,24 @@ namespace RatopiaCoop.Sync
             return IsLocalDowned && IsRemoteDowned;
         }
 
+        public void EndSessionDefeat(int key)
+        {
+            if (IsDefeated || LocalCharacter == null) return;
+            IsDefeated = true;
+            _reviveProgress = 0f;
+            if (CoopNetManager.Instance.IsHost)
+            {
+                var writer = new NetDataWriter(); writer.Put(key);
+                CoopNetManager.Instance.SendPacket(PacketType.SessionDefeat, writer);
+            }
+            try
+            {
+                IsApplyingDefeat = true;
+                LocalCharacter.DeathCheck(key);
+            }
+            finally { IsApplyingDefeat = false; }
+        }
+
         public void RestoreCompanionDowned(bool downed)
         {
             if (CoopNetManager.Instance.IsHost) IsRemoteDowned = downed;
@@ -882,7 +904,14 @@ namespace RatopiaCoop.Sync
 
         private void UpdateReviveLogic()
         {
-            if (LocalCharacter == null || RemoteCharacter == null) return;
+            if (LocalCharacter == null || RemoteCharacter == null || IsDefeated || IsLocalDowned || !IsRemoteDowned ||
+                SaveTransferManager.IsWorldLoading || GameMgr.Instance._SysMgr.IsGamePause() ||
+                ChatManager.Instance?.IsChatOpen == true || RatopiaCoop.UI.CoopGUI.Instance?.IsMenuVisible == true ||
+                CasselGames.Input.InputMgr.Instance?.NowActionMapKey != CasselGames.Input.InputMgrConfigure.INPUT_ACTIONMAP_PLAYER)
+            {
+                _reviveProgress = 0f;
+                return;
+            }
 
             // If remote player is downed and local player is near, allow revive channel
             if (IsRemoteDowned && !IsLocalDowned)
@@ -890,13 +919,13 @@ namespace RatopiaCoop.Sync
                 float dist = Vector3.Distance(LocalCharacter.transform.position, RemoteCharacter.transform.position);
                 if (dist <= 2.5f)
                 {
-                    if (UnityEngine.Input.GetKey(KeyCode.E) || UnityEngine.Input.GetKey(KeyCode.Mouse1))
+                    if (CasselGames.Input.InputMgr.GetKey(HotKeyName.Interaction))
                     {
                         _reviveProgress += Time.deltaTime;
                         if (_reviveProgress >= REVIVE_DURATION)
                         {
                             _reviveProgress = 0f;
-                            ReviveCharacter(RemoteCharacter);
+                            if (CoopNetManager.Instance.IsHost) ReviveCharacter(RemoteCharacter);
 
                             // Send revive packet
                             NetDataWriter writer = new NetDataWriter();
@@ -918,6 +947,11 @@ namespace RatopiaCoop.Sync
 
         private void HandlePacket(PacketType type, NetDataReader reader)
         {
+            if (type == PacketType.SessionDefeat)
+            {
+                if (CoopNetManager.Instance.IsClient) EndSessionDefeat(reader.GetInt());
+                return;
+            }
             if (type == PacketType.CompanionProgress)
             {
                 CompanionPersistence.Receive(reader);
@@ -966,6 +1000,18 @@ namespace RatopiaCoop.Sync
             else if (type == PacketType.PlayerRevived)
             {
                 int targetId = reader.GetInt();
+                if (IsDefeated || SaveTransferManager.IsWorldLoading) return;
+                if (CoopNetManager.Instance.IsHost)
+                {
+                    // A client may request revival only of the nearby downed host.
+                    if (LocalCharacter == null || RemoteCharacter == null || targetId != LocalCharacter.m_ID ||
+                        !IsLocalDowned || IsRemoteDowned || Vector3.Distance(LocalCharacter.transform.position,
+                            RemoteCharacter.transform.position) > 3f) return;
+                    ReviveCharacter(LocalCharacter);
+                    var confirmation = new NetDataWriter(); confirmation.Put(targetId);
+                    CoopNetManager.Instance.SendPacket(PacketType.PlayerRevived, confirmation);
+                    return;
+                }
                 if (LocalCharacter != null && LocalCharacter.m_ID == targetId)
                 {
                     ReviveCharacter(LocalCharacter);
@@ -1070,8 +1116,13 @@ namespace RatopiaCoop.Sync
 
         private void HandleDisconnected()
         {
+            StopAllCoroutines();
             CompanionPersistence.Disconnect();
             _companionHealthRevision = 0;
+            _reviveProgress = 0f;
+            bool strandedHost = LocalCharacter != null && LocalCharacter == HostQueen && IsLocalDowned && !IsDefeated;
+            if (strandedHost) EndSessionDefeat(0);
+            IsDefeated = false;
             Plugin.Log.LogInfo("[QueenSyncManager] Disconnected. Cleaning up characters to prevent duplication on reconnect.");
 
             // BUG FIX #1: Destroy Player2Worker GameObject cleanly to prevent duplication or dangling MEC coroutines
@@ -1101,7 +1152,6 @@ namespace RatopiaCoop.Sync
             _lastLocalPosition = Vector3.zero;
             _lastRemotePosition = Vector3.zero;
             _pendingSceneLoad = false;
-            SaveLoadConfigure.USE_AUTOSAVE = true;
         }
 
         private void OnGUI()
@@ -1224,13 +1274,18 @@ namespace RatopiaCoop.Sync
 
         private System.Collections.IEnumerator RestorePositionsAfterSceneLoad()
         {
+            int generation = CoopNetManager.Instance.SessionGeneration;
+            float deadline = Time.realtimeSinceStartup + 180f;
             // Wait using unscaled realtime (since Time.timeScale may be 0f during pause)
             yield return new WaitForSecondsRealtime(0.5f);
 
             while (SaveTransferManager.IsWorldLoading)
             {
+                if (generation != CoopNetManager.Instance.SessionGeneration || !CoopNetManager.Instance.IsConnected ||
+                    Time.realtimeSinceStartup >= deadline) yield break;
                 yield return new WaitForSecondsRealtime(0.2f);
             }
+            if (generation != CoopNetManager.Instance.SessionGeneration || !CoopNetManager.Instance.IsConnected) yield break;
 
             // Re-setup queens after scene load
             SetupQueens();
