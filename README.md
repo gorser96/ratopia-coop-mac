@@ -93,10 +93,10 @@ ratopia-coop/
 ## 📥 Установка и запуск (как играть в Ратопию по сети)
 
 ### Варианты архивов в [Releases](https://github.com/kortonit-coop-dev/ratopia-coop/releases)
-1. **`RatopiaCoop-Installer-v1.0.5.exe`** — **автоматический установщик для Windows** (сам находит папку `Ratopia/` и распаковывает полную сборку).
-2. **`RatopiaCoop-Full-BepInEx-v1.0.5.zip`** — **полная готовая сборка с BepInEx 5.4.23.2 (x64)** для чистой игры (распаковать в корень папки `Ratopia/`).
-3. **`RatopiaCoop-Plugins-Only-v1.0.5.zip`** — **только оба плагина** (`RatopiaUnitBrain` + `RatopiaCoop` + `LiteNetLib`), если BepInEx 5.4.x уже установлен. Плагины одинаковы для Windows и macOS.
-4. **`RatopiaUnitBrain-Only-v1.0.5.zip`** — **только `RatopiaUnitBrain`** (standalone API/зависимость для разработчиков).
+1. **`RatopiaCoop-Installer-v1.0.6.exe`** — **автоматический установщик для Windows** (сам находит папку `Ratopia/` и распаковывает полную сборку).
+2. **`RatopiaCoop-Full-BepInEx-v1.0.6.zip`** — **полная готовая сборка с BepInEx 5.4.23.2 (x64)** для чистой игры (распаковать в корень папки `Ratopia/`).
+3. **`RatopiaCoop-Plugins-Only-v1.0.6.zip`** — **только оба плагина** (`RatopiaUnitBrain` + `RatopiaCoop` + `LiteNetLib`), если BepInEx 5.4.x уже установлен. Плагины одинаковы для Windows и macOS.
+4. **`RatopiaUnitBrain-Only-v1.0.6.zip`** — **только `RatopiaUnitBrain`** (standalone API/зависимость для разработчиков).
 
 ### Windows
 1. Скачайте подходящий архив со страницы [Releases](https://github.com/kortonit-coop-dev/ratopia-coop/releases/latest) (новичкам подойдёт **Full-BepInEx**).
@@ -177,7 +177,8 @@ dotnet build coop/RatopiaCoop.csproj -c Release
 - **Two Independent Queens:** Host (`777`) & Client (`778`) with separate inventories, combat, Spine animations, and ally revive.
 - **Host-Authoritative Simulation (`RatopiaUnitBrain`):** Citizens, guards, drones, enemies, and wildlife run AI on the host and interpolate smoothly on the client (`RemotePuppet` mode).
 - **Shared Colony:** Synchronized tile mining, `MiningBox` selection orders, blueprints, buildings, ground items, storages, treasury, tech research tree, game clock/pause, live save transfer, and in-game chat (`F9` lobby, `Enter` chat).
-- **Download (Windows):** Grab `RatopiaCoop-Full-BepInEx-v1.0.5.zip` (clean game install) or `RatopiaCoop-Plugins-Only-v1.0.5.zip` (existing BepInEx 5.4.x) from [Releases](https://github.com/kortonit-coop-dev/ratopia-coop/releases/latest) and extract into your `Ratopia/` folder.
+<<<<<<< HEAD
+- **Download (Windows):** Grab `RatopiaCoop-Full-BepInEx-v1.0.6.zip` (clean game install) or `RatopiaCoop-Plugins-Only-v1.0.6.zip` (existing BepInEx 5.4.x) from [Releases](https://github.com/kortonit-coop-dev/ratopia-coop/releases/latest) and extract into your `Ratopia/` folder.
 - **Download (macOS):** Install **BepInEx 5.4.23.6 macOS universal** next to `Ratopia.app`, then run `macos/install-macos.sh` (or copy the plugins-only files manually). Set the Steam launch option to `"/path/to/Ratopia/run_bepinex.sh" %command%`. Hotkeys: **Fn+F9** or **Ctrl/Cmd+Shift+M**. See [`macos/README.md`](macos/README.md).
 
 ---

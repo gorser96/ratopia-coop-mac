@@ -62,8 +62,26 @@ namespace RatopiaCoop.UI
 
         private string _targetIp = "127.0.0.1";
         private string _targetPort = "7777";
-        private Rect _windowRect = new Rect(25, 52, 400, 560);
+        private Rect _windowRect = new Rect(25, 52, 400, 620);
         private Vector2 _scrollPosition = Vector2.zero;
+
+        // Player nickname & tag color customization (F9 menu)
+        private string _nicknameInput = string.Empty;
+        private string _hexColorInput = "#FFD933";
+        private bool _profileFieldsInitialized = false;
+        private static readonly string[] PresetColorHexes = new string[]
+        {
+            "#FFD933", // Gold
+            "#33F280", // Mint
+            "#00E5FF", // Cyan
+            "#FF5A5F", // Coral Red
+            "#C084FC", // Violet
+            "#FF77CC", // Pink
+            "#FF9F1C", // Orange
+            "#FFFFFF"  // White
+        };
+        private static Texture2D[]? _presetSwatchTextures;
+        private static GUIStyle? _swatchButtonStyle;
 
         private Rect GetBannerRect()
         {
@@ -415,6 +433,26 @@ namespace RatopiaCoop.UI
                     margin = new RectOffset(0, 0, 4, 4)
                 };
             }
+
+            if (_swatchButtonStyle == null)
+            {
+                _swatchButtonStyle = new GUIStyle
+                {
+                    padding = new RectOffset(0, 0, 0, 0),
+                    margin = new RectOffset(0, 0, 0, 0),
+                    border = new RectOffset(0, 0, 0, 0)
+                };
+            }
+
+            if (_presetSwatchTextures == null || _presetSwatchTextures.Length != PresetColorHexes.Length)
+            {
+                _presetSwatchTextures = new Texture2D[PresetColorHexes.Length];
+                for (int i = 0; i < PresetColorHexes.Length; i++)
+                {
+                    Color col = ColorUtility.TryParseHtmlString(PresetColorHexes[i], out Color parsed) ? parsed : Color.white;
+                    _presetSwatchTextures[i] = CreateSolidColorTexture(col);
+                }
+            }
         }
 
         private static void DrawRectOutline(Rect rect, int thickness, Color color)
@@ -582,10 +620,12 @@ namespace RatopiaCoop.UI
                 var queenMgr = QueenSyncManager.Instance;
                 if (queenMgr != null)
                 {
-                    string localName = net.IsHost ? "Queen (Host)" : "Worker Rat (Player 2)";
-                    string remoteName = net.IsHost ? "Worker Rat (Player 2)" : "Queen (Host)";
-                    GUILayout.Label($"<b>Your Unit:</b> {(queenMgr.LocalCharacter != null ? $"<color=#00ff88>{localName} (Active)</color>" : "<color=#ffaa00>Waiting...</color>")}", _whiteTextStyle);
-                    GUILayout.Label($"<b>Partner Unit:</b> {(queenMgr.RemoteCharacter != null ? $"<color=#00e5ff>{remoteName} (In Sync)</color>" : "<color=#888888>Not connected</color>")}", _whiteTextStyle);
+                    string localName = queenMgr.GetLocalDisplayName(true);
+                    string remoteName = queenMgr.GetRemoteDisplayName(true);
+                    string localHex = "#" + ColorUtility.ToHtmlStringRGB(queenMgr.GetLocalEffectiveTagColor());
+                    string remoteHex = "#" + ColorUtility.ToHtmlStringRGB(queenMgr.GetRemoteEffectiveTagColor());
+                    GUILayout.Label($"<b>Your Unit:</b> {(queenMgr.LocalCharacter != null ? $"<color={localHex}>{localName} (Active)</color>" : "<color=#ffaa00>Waiting...</color>")}", _whiteTextStyle);
+                    GUILayout.Label($"<b>Partner Unit:</b> {(queenMgr.RemoteCharacter != null ? $"<color={remoteHex}>{remoteName} (In Sync)</color>" : "<color=#888888>Not connected</color>")}", _whiteTextStyle);
                 }
                 GUILayout.Label("<i>Chat: Press [Enter] to talk in-game</i>", _whiteTextStyle);
             }
@@ -681,7 +721,9 @@ namespace RatopiaCoop.UI
                 }
             }
 
-            GUILayout.Space(10);
+            DrawProfileCustomizationSection(QueenSyncManager.Instance);
+
+            GUILayout.Space(8);
             string bannerBtnText = _showTopBanner ? "Hide Top Banner (Unblock HUD)" : "Show Top Banner";
             if (GUILayout.Button(bannerBtnText, _buttonStyle, GUILayout.Height(26)))
             {
@@ -695,6 +737,118 @@ namespace RatopiaCoop.UI
             }
 
             GUILayout.EndScrollView();
+        }
+
+        private void DrawProfileCustomizationSection(QueenSyncManager? queenMgr)
+        {
+            if (!_profileFieldsInitialized && queenMgr != null)
+            {
+                _nicknameInput = queenMgr.LocalNickname;
+                _hexColorInput = "#" + ColorUtility.ToHtmlStringRGB(queenMgr.GetLocalEffectiveTagColor());
+                _profileFieldsInitialized = true;
+            }
+
+            GUILayout.Space(6);
+            GUILayout.BeginVertical(_boxStyle);
+            GUILayout.Label("<b>PLAYER PROFILE (NICKNAME & TAG COLOR)</b>", _whiteTextStyle);
+
+            Color effectiveColor = queenMgr != null ? queenMgr.GetLocalEffectiveTagColor() : new Color(1.0f, 0.85f, 0.2f);
+            string effectiveHex = ColorUtility.ToHtmlStringRGB(effectiveColor);
+            string previewRaw = (_nicknameInput ?? string.Empty).Replace("<", string.Empty).Replace(">", string.Empty).Trim();
+            if (previewRaw.Length > 24) previewRaw = previewRaw.Substring(0, 24);
+            string previewDisplay = !string.IsNullOrEmpty(previewRaw)
+                ? previewRaw
+                : (queenMgr != null ? queenMgr.GetLocalDisplayName(true) : "[Host] Queen");
+            GUILayout.Label($"<b>Preview:</b> <color=#{effectiveHex}>{previewDisplay}</color> <color=#aaaaaa>(#{effectiveHex})</color>", _whiteTextStyle);
+
+            // Nickname row
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Nick:", _whiteTextStyle, GUILayout.Width(42));
+            GUI.SetNextControlName("CoopNicknameField");
+            _nicknameInput = GUILayout.TextField(_nicknameInput ?? string.Empty, 24, _inputStyle, GUILayout.Height(22));
+            bool submitNick = Event.current.type == EventType.KeyDown &&
+                              (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter) &&
+                              GUI.GetNameOfFocusedControl() == "CoopNicknameField";
+            if (GUILayout.Button("Apply", _buttonStyle, GUILayout.Width(64), GUILayout.Height(22)) || submitNick)
+            {
+                if (submitNick) Event.current.Use();
+                if (queenMgr != null)
+                {
+                    Color? keepColor = queenMgr.HasCustomTagColor ? (Color?)queenMgr.LocalTagColor : null;
+                    queenMgr.SetLocalProfile(_nicknameInput, keepColor);
+                    _nicknameInput = queenMgr.LocalNickname;
+                }
+            }
+            GUILayout.EndHorizontal();
+
+            // Color presets row
+            GUILayout.Space(4);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Color:", _whiteTextStyle, GUILayout.Width(42));
+            if (_presetSwatchTextures != null)
+            {
+                for (int i = 0; i < PresetColorHexes.Length; i++)
+                {
+                    Rect swatchRect = GUILayoutUtility.GetRect(24f, 22f, GUILayout.Width(24f), GUILayout.Height(22f));
+                    if (_presetSwatchTextures[i] != null)
+                    {
+                        GUI.DrawTexture(swatchRect, _presetSwatchTextures[i]);
+                    }
+
+                    bool isSelected = string.Equals("#" + effectiveHex, PresetColorHexes[i], StringComparison.OrdinalIgnoreCase);
+                    DrawRectOutline(swatchRect, isSelected ? 2 : 1, isSelected ? Color.white : new Color(0.15f, 0.15f, 0.15f, 0.9f));
+
+                    if (GUI.Button(swatchRect, GUIContent.none, _swatchButtonStyle))
+                    {
+                        if (ColorUtility.TryParseHtmlString(PresetColorHexes[i], out Color chosen))
+                        {
+                            queenMgr?.SetLocalProfile(_nicknameInput ?? string.Empty, chosen);
+                            _hexColorInput = "#" + ColorUtility.ToHtmlStringRGB(chosen);
+                        }
+                    }
+
+                    if (i < PresetColorHexes.Length - 1) GUILayout.Space(4);
+                }
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // Custom #RRGGBB Hex + Reset row
+            GUILayout.Space(4);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Hex:", _whiteTextStyle, GUILayout.Width(42));
+            GUI.SetNextControlName("CoopHexColorField");
+            _hexColorInput = GUILayout.TextField(_hexColorInput ?? string.Empty, 7, _inputStyle, GUILayout.Width(86), GUILayout.Height(22));
+            bool submitHex = Event.current.type == EventType.KeyDown &&
+                             (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter) &&
+                             GUI.GetNameOfFocusedControl() == "CoopHexColorField";
+            if (GUILayout.Button("Set Hex", _buttonStyle, GUILayout.Width(72), GUILayout.Height(22)) || submitHex)
+            {
+                if (submitHex) Event.current.Use();
+                string candidate = (_hexColorInput ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(candidate) && !candidate.StartsWith("#"))
+                {
+                    candidate = "#" + candidate;
+                }
+
+                if (ColorUtility.TryParseHtmlString(candidate, out Color parsedHex))
+                {
+                    queenMgr?.SetLocalProfile(_nicknameInput ?? string.Empty, parsedHex);
+                    _hexColorInput = "#" + ColorUtility.ToHtmlStringRGB(parsedHex);
+                }
+            }
+
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("Reset", _buttonStyle, GUILayout.Width(64), GUILayout.Height(22)))
+            {
+                queenMgr?.ResetLocalProfile();
+                _nicknameInput = string.Empty;
+                Color resetColor = queenMgr != null ? queenMgr.GetLocalEffectiveTagColor() : new Color(1.0f, 0.85f, 0.2f);
+                _hexColorInput = "#" + ColorUtility.ToHtmlStringRGB(resetColor);
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.EndVertical();
         }
 
         private void StartLanScan()

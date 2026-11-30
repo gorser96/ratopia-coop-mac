@@ -43,12 +43,25 @@ namespace RatopiaCoop.Sync
         private Vector3 _lastRemotePosition = Vector3.zero;
         private bool _pendingSceneLoad = false;
 
+        // Player nickname & world-tag color customization
+        private const string PrefNicknameKey = "RatopiaCoop_Nickname";
+        private const string PrefColorHasKey = "RatopiaCoop_HasCustomColor";
+        private const string PrefColorHexKey = "RatopiaCoop_TagColorHex";
+
+        public string LocalNickname { get; private set; } = string.Empty;
+        public Color LocalTagColor { get; private set; } = new Color(1.0f, 0.85f, 0.2f);
+        public bool HasCustomTagColor { get; private set; }
+        public string RemoteNickname { get; private set; } = string.Empty;
+        public Color RemoteTagColor { get; private set; } = new Color(0.2f, 0.95f, 0.5f);
+        public bool RemoteHasCustomColor { get; private set; }
+
         private void Awake()
         {
             if (Instance == null)
             {
                 Instance = this;
                 DontDestroyOnLoad(gameObject);
+                LoadLocalProfile();
             }
             else if (Instance != this)
             {
@@ -221,6 +234,9 @@ namespace RatopiaCoop.Sync
 
                 // Sanitize all team units to prevent MapObj or MonkfishHole null transform errors
                 SanitizeTeamUnits(unitMgr);
+
+                // Share custom nickname & tag color once characters are linked
+                SendLocalProfile();
 
                 Plugin.Log.LogInfo($"[QueenSyncManager] Characters linked. Local: {LocalCharacter?.name} (ID: {LocalCharacter?.m_ID}), Remote: {RemoteCharacter?.name} (ID: {RemoteCharacter?.m_ID})");
             }
@@ -464,17 +480,13 @@ namespace RatopiaCoop.Sync
                 Plugin.Log.LogWarning($"[QueenSyncManager] Non-critical warning in worker subsystem init: {ex.Message}");
             }
 
-            // Set initial Spine Idle animation and worker green tint
+            // Set initial Spine Idle animation without any character color tinting
             if (worker.m_Spine != null)
             {
                 try
                 {
                     worker.m_Spine.Initialize(true);
                     worker.m_Spine.Update(0f);
-                    if (worker.m_Spine.skeleton != null)
-                    {
-                        worker.m_Spine.skeleton.SetColor(new Color(0.75f, 1.0f, 0.75f, 1.0f));
-                    }
                     worker.m_Spine.AnimationState?.SetAnimation(0, "Idle", true);
                     RebindQueenSpineEvents(worker);
                 }
@@ -600,6 +612,125 @@ namespace RatopiaCoop.Sync
             writer.Put(curHp);
             writer.Put(maxHp);
             CoopNetManager.Instance.SendPacket(PacketType.PlayerHealthUpdate, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private static string SanitizeNickname(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            string cleaned = raw.Replace("<", string.Empty).Replace(">", string.Empty).Trim();
+            if (cleaned.Length > 24) cleaned = cleaned.Substring(0, 24);
+            return cleaned;
+        }
+
+        private static Color GetDefaultTagColor(bool isHostSide)
+        {
+            return isHostSide ? new Color(1.0f, 0.85f, 0.2f) : new Color(0.2f, 0.95f, 0.5f);
+        }
+
+        public void LoadLocalProfile()
+        {
+            LocalNickname = SanitizeNickname(PlayerPrefs.GetString(PrefNicknameKey, string.Empty));
+            HasCustomTagColor = PlayerPrefs.GetInt(PrefColorHasKey, 0) == 1;
+            string savedHex = PlayerPrefs.GetString(PrefColorHexKey, string.Empty);
+
+            if (HasCustomTagColor && !string.IsNullOrEmpty(savedHex) &&
+                ColorUtility.TryParseHtmlString("#" + savedHex.TrimStart('#'), out Color parsed))
+            {
+                LocalTagColor = parsed;
+            }
+            else
+            {
+                HasCustomTagColor = false;
+                LocalTagColor = Color.white;
+            }
+        }
+
+        public void SetLocalProfile(string nickname, Color? customColor)
+        {
+            LocalNickname = SanitizeNickname(nickname);
+            PlayerPrefs.SetString(PrefNicknameKey, LocalNickname);
+
+            if (customColor.HasValue)
+            {
+                HasCustomTagColor = true;
+                LocalTagColor = customColor.Value;
+                PlayerPrefs.SetInt(PrefColorHasKey, 1);
+                PlayerPrefs.SetString(PrefColorHexKey, ColorUtility.ToHtmlStringRGB(customColor.Value));
+            }
+            else
+            {
+                HasCustomTagColor = false;
+                LocalTagColor = Color.white;
+                PlayerPrefs.SetInt(PrefColorHasKey, 0);
+                PlayerPrefs.DeleteKey(PrefColorHexKey);
+            }
+
+            PlayerPrefs.Save();
+            SendLocalProfile();
+        }
+
+        public void ResetLocalProfile()
+        {
+            LocalNickname = string.Empty;
+            HasCustomTagColor = false;
+            LocalTagColor = Color.white;
+            PlayerPrefs.DeleteKey(PrefNicknameKey);
+            PlayerPrefs.DeleteKey(PrefColorHasKey);
+            PlayerPrefs.DeleteKey(PrefColorHexKey);
+            PlayerPrefs.Save();
+            SendLocalProfile();
+        }
+
+        public void SendLocalProfile()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(LocalNickname ?? string.Empty);
+            writer.Put(HasCustomTagColor);
+            writer.Put(HasCustomTagColor ? ColorUtility.ToHtmlStringRGB(LocalTagColor) : string.Empty);
+            CoopNetManager.Instance.SendPacket(PacketType.PlayerProfileSync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        public string GetLocalDisplayName(bool includeRoleFallback)
+        {
+            if (!string.IsNullOrEmpty(LocalNickname)) return LocalNickname;
+            if (!includeRoleFallback) return string.Empty;
+            bool isHost = CoopNetManager.Instance == null || CoopNetManager.Instance.IsHost || !CoopNetManager.Instance.IsClient;
+            return isHost ? "[Host] Queen" : "[Player 2] Worker Rat";
+        }
+
+        public string GetRemoteDisplayName(bool includeRoleFallback)
+        {
+            if (!string.IsNullOrEmpty(RemoteNickname)) return RemoteNickname;
+            if (!includeRoleFallback) return string.Empty;
+            bool remoteIsHost = CoopNetManager.Instance != null && CoopNetManager.Instance.IsClient;
+            return remoteIsHost ? "[Host] Queen" : "[Player 2] Worker Rat";
+        }
+
+        public Color GetLocalEffectiveTagColor()
+        {
+            if (HasCustomTagColor) return LocalTagColor;
+            bool isHost = CoopNetManager.Instance == null || CoopNetManager.Instance.IsHost || !CoopNetManager.Instance.IsClient;
+            return GetDefaultTagColor(isHost);
+        }
+
+        public Color GetRemoteEffectiveTagColor()
+        {
+            if (RemoteHasCustomColor) return RemoteTagColor;
+            bool remoteIsHost = CoopNetManager.Instance != null && CoopNetManager.Instance.IsClient;
+            return GetDefaultTagColor(remoteIsHost);
+        }
+
+        public Color GetHostTagColor()
+        {
+            bool localIsHost = CoopNetManager.Instance == null || CoopNetManager.Instance.IsHost;
+            return localIsHost ? GetLocalEffectiveTagColor() : GetRemoteEffectiveTagColor();
+        }
+
+        public Color GetClientTagColor()
+        {
+            bool localIsClient = CoopNetManager.Instance != null && CoopNetManager.Instance.IsClient;
+            return localIsClient ? GetLocalEffectiveTagColor() : GetRemoteEffectiveTagColor();
         }
 
         public void SendPlayerAction(PlayerActionType action)
@@ -832,11 +963,33 @@ namespace RatopiaCoop.Sync
                     Plugin.Log.LogInfo($"[QueenSyncManager] Remote character HP updated: {newHp}/{maxHp}");
                 }
             }
+            else if (type == PacketType.PlayerProfileSync)
+            {
+                string nick = reader.GetString();
+                bool hasCustomColor = reader.GetBool();
+                string hex = reader.GetString();
+
+                RemoteNickname = SanitizeNickname(nick);
+                if (hasCustomColor && !string.IsNullOrEmpty(hex) &&
+                    ColorUtility.TryParseHtmlString("#" + hex.TrimStart('#'), out Color parsedColor))
+                {
+                    RemoteHasCustomColor = true;
+                    RemoteTagColor = parsedColor;
+                }
+                else
+                {
+                    RemoteHasCustomColor = false;
+                    RemoteTagColor = Color.white;
+                }
+
+                Plugin.Log.LogInfo($"[QueenSyncManager] Remote profile updated: nick='{RemoteNickname}', customColor={RemoteHasCustomColor} (#{hex})");
+            }
         }
 
         private void HandleConnected()
         {
             SetupQueens();
+            SendLocalProfile();
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsClient)
             {
                 SaveLoadConfigure.USE_AUTOSAVE = false;
@@ -869,6 +1022,9 @@ namespace RatopiaCoop.Sync
             _originalHostQueen = null;
             IsLocalDowned = false;
             IsRemoteDowned = false;
+            RemoteNickname = string.Empty;
+            RemoteHasCustomColor = false;
+            RemoteTagColor = Color.white;
             _lastLocalPosition = Vector3.zero;
             _lastRemotePosition = Vector3.zero;
             _pendingSceneLoad = false;
@@ -892,17 +1048,23 @@ namespace RatopiaCoop.Sync
             // Draw Host Queen Tag
             if (HostQueen != null && HostQueen.gameObject.activeSelf)
             {
-                string text = CoopNetManager.Instance.IsHost ? "[Host] Queen (You)" : "[Host] Queen";
-                Color tagColor = (RemoteCharacter == HostQueen && IsRemoteDowned) ? Color.red : new Color(1.0f, 0.85f, 0.2f);
-                DrawCharacterWorldTag(cam, HostQueen, (RemoteCharacter == HostQueen && IsRemoteDowned) ? $"{text} [DOWNED - HOLD E]" : text, tagColor, labelStyle);
+                bool isLocal = CoopNetManager.Instance.IsHost;
+                string baseName = isLocal ? GetLocalDisplayName(true) : GetRemoteDisplayName(true);
+                string text = isLocal ? $"{baseName} (You)" : baseName;
+                bool isDowned = RemoteCharacter == HostQueen && IsRemoteDowned;
+                Color tagColor = isDowned ? Color.red : GetHostTagColor();
+                DrawCharacterWorldTag(cam, HostQueen, isDowned ? $"{text} [DOWNED - HOLD E]" : text, tagColor, labelStyle);
             }
 
             // Draw Player 2 Worker Rat Tag
             if (Player2Worker != null && Player2Worker.gameObject.activeSelf)
             {
-                string text = CoopNetManager.Instance.IsClient ? "[Player 2] Worker Rat (You)" : "[Player 2] Worker Rat";
-                Color tagColor = (RemoteCharacter == Player2Worker && IsRemoteDowned) ? Color.red : new Color(0.2f, 0.95f, 0.5f);
-                DrawCharacterWorldTag(cam, Player2Worker, (RemoteCharacter == Player2Worker && IsRemoteDowned) ? $"{text} [DOWNED - HOLD E]" : text, tagColor, labelStyle);
+                bool isLocal = CoopNetManager.Instance.IsClient;
+                string baseName = isLocal ? GetLocalDisplayName(true) : GetRemoteDisplayName(true);
+                string text = isLocal ? $"{baseName} (You)" : baseName;
+                bool isDowned = RemoteCharacter == Player2Worker && IsRemoteDowned;
+                Color tagColor = isDowned ? Color.red : GetClientTagColor();
+                DrawCharacterWorldTag(cam, Player2Worker, isDowned ? $"{text} [DOWNED - HOLD E]" : text, tagColor, labelStyle);
 
                 // Draw Revive Bar if Remote Character is downed and local is channeling
                 if (IsRemoteDowned && _reviveProgress > 0f && RemoteCharacter != null)
@@ -931,11 +1093,11 @@ namespace RatopiaCoop.Sync
             Vector3 screenPos = cam.WorldToScreenPoint(character.transform.position + new Vector3(0, 2.0f, 0));
             if (screenPos.z > 0)
             {
-                float x = screenPos.x - 100;
+                float x = screenPos.x - 160;
                 float y = Screen.height - screenPos.y;
                 Color oldColor = GUI.contentColor;
                 GUI.contentColor = color;
-                GUI.Label(new Rect(x, y, 200, 25), text, style);
+                GUI.Label(new Rect(x, y, 320, 25), text, style);
                 GUI.contentColor = oldColor;
             }
         }
