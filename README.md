@@ -78,7 +78,7 @@ ratopia-coop/
 1. **`RatopiaCoop-Installer-v1.0.7.exe`** — **автоматический установщик для Windows** (сам находит папку `Ratopia/` и распаковывает полную сборку).
 2. **`RatopiaCoop-Full-BepInEx-v1.0.7.zip`** — **полная готовая сборка с BepInEx 5.4.23.2 (x64)** для чистой игры (распаковать в корень папки `Ratopia/`).
 3. **`RatopiaCoop-Plugins-Only-v1.0.7.zip`** — **только оба плагина** (`RatopiaUnitBrain` + `RatopiaCoop` + `LiteNetLib`), если BepInEx 5.4.x уже установлен.
-4. **`RatopiaUnitBrain-Only-v1.0.6.zip`** — **только `RatopiaUnitBrain`** (standalone API/зависимость для разработчиков).
+4. **`RatopiaUnitBrain-Only-v1.0.7.zip`** — **только `RatopiaUnitBrain`** (standalone API/зависимость для разработчиков).
 
 ### Пошаговая инструкция
 1. Скачайте подходящий архив со страницы [Releases](https://github.com/kortonit-coop-dev/ratopia-coop/releases/latest) (новичкам подойдёт **Full-BepInEx**).
