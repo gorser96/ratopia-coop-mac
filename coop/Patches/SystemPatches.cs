@@ -1,3 +1,4 @@
+using System.Reflection;
 using HarmonyLib;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -545,6 +546,106 @@ namespace RatopiaCoop.Patches
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
             if (CoopNetManager.Instance.IsClient) return false;
             return true;
+        }
+        #endregion
+
+        #region Nested Sub-UI Pause Fix (Prevents Gray Screen Freeze on Close)
+        private static readonly FieldInfo? _batchUiIsPauseField = AccessTools.Field(typeof(BatchUI), "IsPause");
+        private static readonly FieldInfo? _milBatchUiIsPauseField = AccessTools.Field(typeof(MilitaryBatchUI), "IsPause");
+        private static readonly FieldInfo? _milBatchUiMidField = AccessTools.Field(typeof(MilitaryBatchUI), "m_BuildMidUI");
+        private static readonly FieldInfo? _invRewardUiIsPauseField = AccessTools.Field(typeof(InvasionRewardUI), "IsPause");
+        private static readonly FieldInfo? _invRewardUiMidField = AccessTools.Field(typeof(InvasionRewardUI), "m_BuildMidUI");
+
+        private static void EnsureNestedUiPauseFlag(object? uiInstance, FieldInfo? isPauseField, BuildMidUI? midUi)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            if (uiInstance == null || isPauseField == null) return;
+            if (midUi != null && midUi.Obj_Main != null && midUi.Obj_Main.activeInHierarchy)
+            {
+                isPauseField.SetValue(uiInstance, true);
+            }
+        }
+
+        [HarmonyPatch(typeof(BatchUI), nameof(BatchUI.SetGroupConditionUI))]
+        [HarmonyPostfix]
+        public static void BatchUI_SetGroupConditionUI_Postfix(BatchUI __instance)
+        {
+            EnsureNestedUiPauseFlag(__instance, _batchUiIsPauseField, __instance?.m_BuildMidUI);
+        }
+
+        [HarmonyPatch(typeof(BatchUI), nameof(BatchUI.SetGardenChoiceUI))]
+        [HarmonyPostfix]
+        public static void BatchUI_SetGardenChoiceUI_Postfix(BatchUI __instance)
+        {
+            EnsureNestedUiPauseFlag(__instance, _batchUiIsPauseField, __instance?.m_BuildMidUI);
+        }
+
+        [HarmonyPatch(typeof(BatchUI), nameof(BatchUI.SetResChoiceUI))]
+        [HarmonyPostfix]
+        public static void BatchUI_SetResChoiceUI_Postfix(BatchUI __instance)
+        {
+            EnsureNestedUiPauseFlag(__instance, _batchUiIsPauseField, __instance?.m_BuildMidUI);
+        }
+
+        [HarmonyPatch(typeof(BatchUI), nameof(BatchUI.SetBatchUI))]
+        [HarmonyPostfix]
+        public static void BatchUI_SetBatchUI_Postfix(BatchUI __instance)
+        {
+            EnsureNestedUiPauseFlag(__instance, _batchUiIsPauseField, __instance?.m_BuildMidUI);
+        }
+
+        [HarmonyPatch(typeof(BatchUI), nameof(BatchUI.BatchUI_Off))]
+        [HarmonyPrefix]
+        public static bool BatchUI_BatchUI_Off_Prefix(BatchUI __instance)
+        {
+            if (__instance == null || CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected)
+                return true;
+
+            bool isNested = __instance.m_BuildMidUI != null &&
+                            __instance.m_BuildMidUI.Obj_Main != null &&
+                            __instance.m_BuildMidUI.Obj_Main.activeInHierarchy;
+
+            if (isNested)
+            {
+                // Vanilla BatchUI_Off crashes with NRE on m_BuildInfoUI.Interaction(false) when IsPause == false
+                // because it nulls m_BuildInfoUI just before the !IsPause branch. Force nested IsPause = true.
+                _batchUiIsPauseField?.SetValue(__instance, true);
+                return true;
+            }
+
+            if (__instance.m_BuildMidUI == null)
+            {
+                __instance.m_StoreAddressTip?.gameObject.SetActive(false);
+                __instance.m_NeedMatToolTip?.gameObject.SetActive(false);
+                __instance.m_SellToolTip?.gameObject.SetActive(false);
+                __instance.m_ResToolTip?.gameObject.SetActive(false);
+                __instance.m_RightPage_Char?.gameObject.SetActive(false);
+                __instance.m_BuildInfoUI?.Interaction(false);
+                __instance.m_BuildInfoUI = null;
+                __instance.enabled = false;
+                __instance.Obj?.SetActive(false);
+                GameMgr.Instance?._SysMgr?.Obj_UI_BottomRight?.SetActive(true);
+                GameMgr.Instance?._NpcAlarmUI?.gameObject.SetActive(true);
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(MilitaryBatchUI), nameof(MilitaryBatchUI.SetMilChoiceUI))]
+        [HarmonyPostfix]
+        public static void MilitaryBatchUI_SetMilChoiceUI_Postfix(MilitaryBatchUI __instance)
+        {
+            var midUi = _milBatchUiMidField?.GetValue(__instance) as BuildMidUI;
+            EnsureNestedUiPauseFlag(__instance, _milBatchUiIsPauseField, midUi);
+        }
+
+        [HarmonyPatch(typeof(InvasionRewardUI), nameof(InvasionRewardUI.SetInvasionRewardUI))]
+        [HarmonyPostfix]
+        public static void InvasionRewardUI_SetInvasionRewardUI_Postfix(InvasionRewardUI __instance)
+        {
+            var midUi = _invRewardUiMidField?.GetValue(__instance) as BuildMidUI;
+            EnsureNestedUiPauseFlag(__instance, _invRewardUiIsPauseField, midUi);
         }
         #endregion
     }
