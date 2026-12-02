@@ -32,6 +32,8 @@ namespace RatopiaCoop.Network
         OrderCancelBlueprint = 0x33,
         RequestMineTile = 0x34,      // Client manual mining completion request -> Host validates & destroys
         RequestDamageEntity = 0x35,  // Client combat hit -> Host validates & applies authoritative damage
+        RequestBuildingWork = 0x36,  // Client manual building repair/demolish work -> Host validates & executes
+        RequestTileRepair = 0x37,    // Client manual tile repair work -> Host validates & updates tile HP
 
         // World & Tiles (0x40 - 0x4F)
         TileDestroyed = 0x40,
@@ -59,6 +61,7 @@ namespace RatopiaCoop.Network
         GamePause = 0x54,
         PauseAck = 0x56,             // BUG FIX #8: Pause acknowledgment from client
         InvasionAlert = 0x57,        // Synchronized invasion banner/audio
+        BuildingHealthSync = 0x58,   // Host authoritative Building HP / NeedRepair fire state -> Client
 
         // Social / Chat (0x60 - 0x6F)
         ChatMessage = 0x60,

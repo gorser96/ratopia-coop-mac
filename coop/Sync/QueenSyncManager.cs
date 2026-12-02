@@ -1,8 +1,11 @@
 using System;
+using CasselGames;
+using CasselGames.Data;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using MEC;
 using RatopiaCoop.Network;
+using Spine;
 using Spine.Unity;
 using UnityEngine;
 using Utility.IO;
@@ -47,13 +50,17 @@ namespace RatopiaCoop.Sync
         private const string PrefNicknameKey = "RatopiaCoop_Nickname";
         private const string PrefColorHasKey = "RatopiaCoop_HasCustomColor";
         private const string PrefColorHexKey = "RatopiaCoop_TagColorHex";
+        private const string PrefSkinJsonKey = "RatopiaCoop_CustomSkinJson";
 
         public string LocalNickname { get; private set; } = string.Empty;
         public Color LocalTagColor { get; private set; } = new Color(1.0f, 0.85f, 0.2f);
         public bool HasCustomTagColor { get; private set; }
+        public string LocalSkinJson { get; private set; } = string.Empty;
         public string RemoteNickname { get; private set; } = string.Empty;
         public Color RemoteTagColor { get; private set; } = new Color(0.2f, 0.95f, 0.5f);
         public bool RemoteHasCustomColor { get; private set; }
+        public string RemoteSkinJson { get; private set; } = string.Empty;
+        private bool _remoteSkinApplied = false;
 
         private void Awake()
         {
@@ -235,7 +242,30 @@ namespace RatopiaCoop.Sync
                 // Sanitize all team units to prevent MapObj or MonkfishHole null transform errors
                 SanitizeTeamUnits(unitMgr);
 
-                // Share custom nickname & tag color once characters are linked
+                // Apply local & any already-received remote Co-op skins cleanly to both characters
+                _remoteSkinApplied = false;
+                if (LocalCharacter != null)
+                {
+                    if (!string.IsNullOrEmpty(LocalSkinJson))
+                    {
+                        ApplySkinJsonToQueen(LocalCharacter, LocalSkinJson);
+                    }
+                    else if (CoopNetManager.Instance.IsClient)
+                    {
+                        string clientSkin = GetEffectiveLocalSkinJson();
+                        if (!string.IsNullOrEmpty(clientSkin))
+                        {
+                            ApplySkinJsonToQueen(LocalCharacter, clientSkin);
+                        }
+                    }
+                }
+                if (RemoteCharacter != null && !string.IsNullOrEmpty(RemoteSkinJson))
+                {
+                    ApplySkinJsonToQueen(RemoteCharacter, RemoteSkinJson);
+                    _remoteSkinApplied = true;
+                }
+
+                // Share custom nickname, tag color, and skin once characters are linked
                 SendLocalProfile();
 
                 Plugin.Log.LogInfo($"[QueenSyncManager] Characters linked. Local: {LocalCharacter?.name} (ID: {LocalCharacter?.m_ID}), Remote: {RemoteCharacter?.name} (ID: {RemoteCharacter?.m_ID})");
@@ -643,6 +673,101 @@ namespace RatopiaCoop.Sync
                 HasCustomTagColor = false;
                 LocalTagColor = Color.white;
             }
+
+            LocalSkinJson = PlayerPrefs.GetString(PrefSkinJsonKey, string.Empty);
+        }
+
+        public void SetLocalSkinJson(string skinJson)
+        {
+            LocalSkinJson = skinJson ?? string.Empty;
+            if (!string.IsNullOrEmpty(LocalSkinJson))
+            {
+                PlayerPrefs.SetString(PrefSkinJsonKey, LocalSkinJson);
+            }
+            else
+            {
+                PlayerPrefs.DeleteKey(PrefSkinJsonKey);
+            }
+            PlayerPrefs.Save();
+
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && LocalCharacter != null && !string.IsNullOrEmpty(LocalSkinJson))
+            {
+                ApplySkinJsonToQueen(LocalCharacter, LocalSkinJson);
+            }
+            SendLocalProfile();
+        }
+
+        public string GetEffectiveLocalSkinJson()
+        {
+            if (!string.IsNullOrEmpty(LocalSkinJson))
+                return LocalSkinJson;
+
+            try
+            {
+                if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsHost && PlayDataMgr.Instance != null)
+                {
+                    string hostJson = PlayDataMgr.Instance.StartSettingsData.PlayableData.ToJson();
+                    if (!string.IsNullOrEmpty(hostJson)) return hostJson;
+                }
+
+                if (StartSettingsManager.Instance != null)
+                {
+                    return StartSettingsManager.Instance.CreateStartSettingsData().PlayableData.ToJson();
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[QueenSyncManager] Could not serialize fallback local skin: {ex.Message}");
+            }
+
+            return string.Empty;
+        }
+
+        public void ApplySkinJsonToQueen(T_Queen queen, string skinJson)
+        {
+            if (queen == null || queen.m_Spine == null || queen.m_Spine.Skeleton == null || string.IsNullOrEmpty(skinJson))
+                return;
+            if (StartSettingsManager.Instance == null || SpineDresserMgr.Instance == null)
+                return;
+
+            try
+            {
+                StartSettingsAsset asset = StartSettingsManager.Instance.GetAsset();
+                if (asset == null) return;
+
+                StartSettingsData baseData = StartSettingsManager.Instance.CreateStartSettingsData();
+                StartSettingsPlayableData skinData = baseData.PlayableData;
+                skinData.FromJson(skinJson);
+                skinData.SetAsset(asset);
+
+                Sp_SkinInfo skinInfo = new Sp_SkinInfo();
+                skinInfo.Init(queen.m_Spine);
+                skinInfo.m_Gender = skinData.Gender;
+                skinInfo.m_UnitKind = UnitKind.Queen;
+                skinInfo = SpineDresserMgr.Instance.AssembleData(skinData, skinInfo);
+
+                Skin assembledSkin = SpineDresserMgr.Instance.GetAssembleSkin(skinData, queen.m_Spine.Skeleton.Data, false);
+                if (assembledSkin != null)
+                {
+                    skinInfo.m_Skin = assembledSkin;
+                }
+
+                queen.m_SkinInfo = skinInfo;
+                queen.m_Gender = skinData.Gender;
+
+                if ((queen.m_WeaponOn || queen.m_Skin_Weapon) && queen.m_WeaponName != WeaponName.None)
+                {
+                    queen.SetWeaponSkin();
+                }
+
+                queen.m_SkinInfo.UpdateCombinedSkin();
+                queen.m_Spine.Update(0f);
+                Plugin.Log.LogInfo($"[QueenSyncManager] Applied Co-op skin to {queen.name} (ID={queen.m_ID}, Gender={skinData.Gender}).");
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[QueenSyncManager] Failed to apply Co-op skin to {queen.name}: {ex.Message}");
+            }
         }
 
         public void SetLocalProfile(string nickname, Color? customColor)
@@ -688,6 +813,7 @@ namespace RatopiaCoop.Sync
             writer.Put(LocalNickname ?? string.Empty);
             writer.Put(HasCustomTagColor);
             writer.Put(HasCustomTagColor ? ColorUtility.ToHtmlStringRGB(LocalTagColor) : string.Empty);
+            writer.Put(GetEffectiveLocalSkinJson() ?? string.Empty);
             CoopNetManager.Instance.SendPacket(PacketType.PlayerProfileSync, writer, DeliveryMethod.ReliableOrdered);
         }
 
@@ -968,6 +1094,7 @@ namespace RatopiaCoop.Sync
                 string nick = reader.GetString();
                 bool hasCustomColor = reader.GetBool();
                 string hex = reader.GetString();
+                string remoteSkin = reader.AvailableBytes > 0 ? reader.GetString() : string.Empty;
 
                 RemoteNickname = SanitizeNickname(nick);
                 if (hasCustomColor && !string.IsNullOrEmpty(hex) &&
@@ -982,7 +1109,15 @@ namespace RatopiaCoop.Sync
                     RemoteTagColor = Color.white;
                 }
 
-                Plugin.Log.LogInfo($"[QueenSyncManager] Remote profile updated: nick='{RemoteNickname}', customColor={RemoteHasCustomColor} (#{hex})");
+                bool skinChanged = !string.Equals(RemoteSkinJson, remoteSkin, StringComparison.Ordinal);
+                RemoteSkinJson = remoteSkin;
+                if (RemoteCharacter != null && !string.IsNullOrEmpty(RemoteSkinJson) && (skinChanged || !_remoteSkinApplied))
+                {
+                    ApplySkinJsonToQueen(RemoteCharacter, RemoteSkinJson);
+                    _remoteSkinApplied = true;
+                }
+
+                Plugin.Log.LogInfo($"[QueenSyncManager] Remote profile updated: nick='{RemoteNickname}', customColor={RemoteHasCustomColor} (#{hex}), hasSkin={!string.IsNullOrEmpty(RemoteSkinJson)}");
             }
         }
 
@@ -1025,6 +1160,8 @@ namespace RatopiaCoop.Sync
             RemoteNickname = string.Empty;
             RemoteHasCustomColor = false;
             RemoteTagColor = Color.white;
+            RemoteSkinJson = string.Empty;
+            _remoteSkinApplied = false;
             _lastLocalPosition = Vector3.zero;
             _lastRemotePosition = Vector3.zero;
             _pendingSceneLoad = false;

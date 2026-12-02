@@ -256,24 +256,47 @@ namespace RatopiaCoop.Patches
 
         [HarmonyPatch(typeof(Building), nameof(Building.BeAttacked), new Type[] { typeof(float), typeof(Vector2), typeof(Unit_Attacekd_Tag) })]
         [HarmonyPrefix]
-        public static bool Building_BeAttacked_Prefix(Building __instance, float dmg, Vector2 _hitmanPos, Unit_Attacekd_Tag _tag)
+        public static bool Building_BeAttacked_Prefix(Building __instance, float dmg, Vector2 _hitmanPos, Unit_Attacekd_Tag _tag, out float __state)
         {
+            __state = __instance != null ? __instance.m_CurHP : 0f;
             if (_isProcessingBeAttacked) return true;
             if (!IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
             if (__instance == null || dmg >= 0f) return true;
-            if (!IsLocalPlayerAttacking || _tag == Unit_Attacekd_Tag.Durability) return true;
-            if (!__instance.IsEnemyBuilding && __instance.m_Info?.Name != BuildingName.EnemyNexus) return true;
 
-            try
+            if (IsLocalPlayerAttacking && _tag != Unit_Attacekd_Tag.Durability &&
+                (__instance.IsEnemyBuilding || __instance.m_Info?.Name == BuildingName.EnemyNexus))
             {
-                _isProcessingBeAttacked = true;
-                Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
-                CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Building, __instance.m_ID, -dmg, (byte)_tag, 0, targetPos);
-                return false;
+                try
+                {
+                    _isProcessingBeAttacked = true;
+                    Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
+                    CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Building, __instance.m_ID, -dmg, (byte)_tag, 0, targetPos);
+                }
+                finally
+                {
+                    _isProcessingBeAttacked = false;
+                }
             }
-            finally
+
+            // Host is strictly authoritative for all building HP, fire, and broken state
+            return false;
+        }
+
+        [HarmonyPatch(typeof(Building), nameof(Building.BeAttacked), new Type[] { typeof(float), typeof(Vector2), typeof(Unit_Attacekd_Tag) })]
+        [HarmonyPostfix]
+        public static void Building_BeAttacked_Postfix(Building __instance, float __state, Unit_Attacekd_Tag _tag)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return;
+            if (!IsConnectedCoop || !CoopNetManager.Instance.IsHost) return;
+
+            bool brokenNow = __instance.m_BuildState == BuildState.NeedRepair || __instance.m_CurHP <= 0f;
+            bool integerHpChanged = Mathf.FloorToInt(__state) != Mathf.FloorToInt(__instance.m_CurHP);
+            bool activeHit = _tag != Unit_Attacekd_Tag.Durability && __instance.m_CurHP != __state;
+
+            if (brokenNow || integerHpChanged || activeHit)
             {
-                _isProcessingBeAttacked = false;
+                WorldSyncManager.Instance?.SendBuildingHealthSync(__instance);
             }
         }
 

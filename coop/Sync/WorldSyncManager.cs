@@ -201,6 +201,46 @@ namespace RatopiaCoop.Sync
             CoopNetManager.Instance.SendPacket(PacketType.BlueprintProgressSync, writer, DeliveryMethod.ReliableOrdered);
         }
 
+        public void SendRequestBuildingWork(float posX, float posY, bool isDemolish, float workAmount)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(posX);
+            writer.Put(posY);
+            writer.Put(isDemolish);
+            writer.Put(workAmount);
+            CoopNetManager.Instance.SendPacket(PacketType.RequestBuildingWork, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        public void SendRequestTileRepair(int x, int y, bool isWater, float fixAmount)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(x);
+            writer.Put(y);
+            writer.Put(isWater);
+            writer.Put(fixAmount);
+            CoopNetManager.Instance.SendPacket(PacketType.RequestTileRepair, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        public void SendBuildingHealthSync(Building bld)
+        {
+            if (bld == null || CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(bld.Pos_Tile.x);
+            writer.Put(bld.Pos_Tile.y);
+            writer.Put(bld.m_CurHP);
+            writer.Put(bld.m_MaxHP);
+            writer.Put((byte)bld.m_BuildState);
+            CoopNetManager.Instance.SendPacket(PacketType.BuildingHealthSync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
         private void SendTimeSync()
         {
             if (GameMgr.Instance == null || GameMgr.Instance._SysMgr == null) return;
@@ -522,6 +562,46 @@ namespace RatopiaCoop.Sync
                     HandlePlantBlueprintPacket(op, reader);
                     break;
                 }
+                case PacketType.RequestBuildingWork:
+                {
+                    if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 13)
+                    {
+                        float x = reader.GetFloat();
+                        float y = reader.GetFloat();
+                        bool isDemolish = reader.GetBool();
+                        float workAmount = reader.GetFloat();
+                        HandleClientBuildingWork(x, y, isDemolish, workAmount);
+                    }
+                    break;
+                }
+                case PacketType.RequestTileRepair:
+                {
+                    if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 13)
+                    {
+                        int x = reader.GetInt();
+                        int y = reader.GetInt();
+                        bool isWater = reader.GetBool();
+                        float fixAmount = reader.GetFloat();
+                        HandleClientTileRepair(x, y, isWater, fixAmount);
+                    }
+                    break;
+                }
+                case PacketType.BuildingHealthSync:
+                {
+                    if (!CoopNetManager.Instance.IsClient || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 17)
+                    {
+                        float x = reader.GetFloat();
+                        float y = reader.GetFloat();
+                        float curHp = reader.GetFloat();
+                        float maxHp = reader.GetFloat();
+                        BuildState state = (BuildState)reader.GetByte();
+                        ApplyRemoteBuildingHealth(x, y, curHp, maxHp, state);
+                    }
+                    break;
+                }
             }
         }
 
@@ -595,6 +675,32 @@ namespace RatopiaCoop.Sync
                     else
                     {
                         tile.Remove_TC_Effect();
+                    }
+                }
+
+                if (tile.m_HP >= tile.m_MaxHP)
+                {
+                    var sysMgr = GameMgr.Instance?._SysMgr;
+                    if (sysMgr?.List_RepairMark != null)
+                    {
+                        for (int i = sysMgr.List_RepairMark.Count - 1; i >= 0; i--)
+                        {
+                            var wm = sysMgr.List_RepairMark[i];
+                            if (wm != null && wm.m_Tile == tile)
+                            {
+                                wm.WorkMarkDestroy(_IsFinish: true);
+                            }
+                        }
+                    }
+
+                    var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+                    if (localQueen != null && localQueen.m_CharState == CharState.Building &&
+                        localQueen.m_WorkTimeGauge != null && localQueen.m_WorkTimeGauge.IsGaugeAcitve() &&
+                        localQueen.m_CheckBox?.m_Tile == tile)
+                    {
+                        localQueen.SetCharState(CharState.None);
+                        localQueen.m_WorkTimeGauge.StopGauge(TypeOrder.Repairing);
+                        localQueen.SetAniState(AniState.Idle, _loop: true, _now: true);
                     }
                 }
 
@@ -1124,6 +1230,196 @@ namespace RatopiaCoop.Sync
             {
                 OverrideConstructingWorkUnit = null;
                 OverrideConstructingWorkValue = 0f;
+                IsApplyingRemoteBuildingWork = false;
+            }
+        }
+
+        private void HandleClientBuildingWork(float posX, float posY, bool isDemolish, float workAmount)
+        {
+            var bld = FindBuildingAt(posX, posY);
+            if (bld == null || bld.m_Demolition) return;
+
+            GameUnit? worker = (GameUnit?)QueenSyncManager.Instance?.Player2Worker ?? QueenSyncManager.Instance?.LocalCharacter;
+            if (worker == null || bld.m_Gauge == null) return;
+
+            if (!isDemolish && bld.m_CurHP >= bld.m_MaxHP)
+            {
+                SendBuildingHealthSync(bld);
+                return;
+            }
+            if (isDemolish && bld.m_CurHP <= 0f)
+            {
+                return;
+            }
+
+            float effectiveWork = Mathf.Clamp(workAmount, 0.001f, Mathf.Max(10f, bld.m_MaxHP + 10f));
+            try
+            {
+                IsApplyingRemoteBuildingWork = true;
+                OverrideConstructingWorkUnit = worker;
+                OverrideConstructingWorkValue = effectiveWork;
+
+                if (isDemolish)
+                {
+                    bld.m_Gauge.UpdateGauge_Dm_Call(worker);
+                    if (bld != null && !bld.m_Demolition && bld.m_CurHP > 0f)
+                    {
+                        SendBuildingHealthSync(bld);
+                    }
+                }
+                else
+                {
+                    bld.m_Gauge.UpdateGauge_Repair_Call(worker);
+                    SendBuildingHealthSync(bld);
+                }
+            }
+            finally
+            {
+                OverrideConstructingWorkUnit = null;
+                OverrideConstructingWorkValue = 0f;
+                IsApplyingRemoteBuildingWork = false;
+            }
+        }
+
+        private void HandleClientTileRepair(int x, int y, bool isWater, float fixAmount)
+        {
+            var tileMgr = GameMgr.Instance?._TileMgr;
+            if (tileMgr == null || !tileMgr.IsInsideMap(x, y)) return;
+
+            C_Tile? tile = isWater ? tileMgr.GetWaterTile(x, y) : tileMgr.GetTile(x, y);
+            if (tile == null || tile.IsDestroy) return;
+
+            if (tile.m_HP >= tile.m_MaxHP)
+            {
+                SendTileHpUpdate(x, y, isWater, tile.m_HP, tile.m_MaxHP);
+                return;
+            }
+
+            float clampedFix = Mathf.Clamp(fixAmount, 0.001f, Mathf.Max(10f, tile.m_MaxHP + 10f));
+            tile.HP_Update(clampedFix);
+
+            if (tile.m_HP >= tile.m_MaxHP)
+            {
+                var sysMgr = GameMgr.Instance?._SysMgr;
+                if (sysMgr?.List_RepairMark != null)
+                {
+                    for (int i = sysMgr.List_RepairMark.Count - 1; i >= 0; i--)
+                    {
+                        var wm = sysMgr.List_RepairMark[i];
+                        if (wm != null && wm.m_Tile == tile)
+                        {
+                            wm.WorkMarkDestroy(_IsFinish: true);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void ApplyRemoteBuildingHealth(float posX, float posY, float curHp, float maxHp, BuildState hostState)
+        {
+            var bld = FindBuildingAt(posX, posY);
+            if (bld == null || bld.m_Demolition) return;
+
+            try
+            {
+                IsApplyingRemoteBuildingWork = true;
+                if (maxHp > 0f) bld.m_MaxHP = maxHp;
+                float effectiveMax = bld.m_MaxHP > 0f ? bld.m_MaxHP : maxHp;
+                float clampedHp = Mathf.Clamp(curHp, 0f, effectiveMax);
+
+                if (hostState == BuildState.NeedRepair || clampedHp <= 0f)
+                {
+                    if (bld.m_BuildState != BuildState.NeedRepair)
+                    {
+                        bld.SetNeedRepair(_mark_check: true);
+                    }
+                    else
+                    {
+                        bld.m_CurHP = 0f;
+                    }
+                    if (bld.m_DemolitionFire != null)
+                    {
+                        bld.m_DemolitionFire.DemolitionFireSet(_act: true);
+                    }
+                }
+                else if (clampedHp >= effectiveMax)
+                {
+                    bool wasBrokenOrDamaged = bld.m_BuildState == BuildState.NeedRepair || bld.m_CurHP < effectiveMax;
+                    bld.m_CurHP = effectiveMax;
+                    bld.Hp_Update();
+
+                    if (wasBrokenOrDamaged)
+                    {
+                        if (bld.m_BuildState == BuildState.NeedRepair)
+                        {
+                            bld.m_BuildState = BuildState.NeedGround;
+                        }
+                        bld.AlarmOff();
+                        if (bld.m_Gauge != null)
+                        {
+                            bld.m_Gauge.gameObject.SetActive(false);
+                        }
+                        if (bld.m_DemolitionFire != null)
+                        {
+                            bld.m_DemolitionFire.DemolitionFireSet(_act: false);
+                        }
+                        bld.ActivateCheck(_check: true);
+                    }
+
+                    var sysMgr = GameMgr.Instance?._SysMgr;
+                    if (sysMgr?.List_RepairMark != null)
+                    {
+                        for (int i = sysMgr.List_RepairMark.Count - 1; i >= 0; i--)
+                        {
+                            var wm = sysMgr.List_RepairMark[i];
+                            if (wm != null && wm.m_Building == bld)
+                            {
+                                wm.WorkMarkDestroy(_IsFinish: true);
+                            }
+                        }
+                    }
+
+                    if (bld.m_BuildInfoUI != null)
+                    {
+                        bld.m_BuildInfoUI.InfoUpdate();
+                    }
+
+                    var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+                    if (localQueen != null && localQueen.m_CharState == CharState.Building &&
+                        localQueen.m_CheckBox != null && localQueen.m_CheckBox.m_Building == bld)
+                    {
+                        localQueen.SetCharState(CharState.None);
+                        localQueen.SetAniState(AniState.Idle, _loop: true, _now: true);
+                        localQueen.m_CheckBox.HotKeyUpdate();
+                    }
+                }
+                else
+                {
+                    bool wasBroken = bld.m_BuildState == BuildState.NeedRepair;
+                    bld.m_CurHP = clampedHp;
+                    bld.Hp_Update();
+
+                    if (bld.m_Gauge != null && bld.m_Info != null && bld.m_Gauge.m_Gauge != null)
+                    {
+                        bld.m_Gauge.m_Gauge.size = new Vector2(clampedHp / effectiveMax * bld.m_Info.Width, bld.m_Gauge.m_Gauge.size.y);
+                        if (!wasBroken && clampedHp < effectiveMax)
+                        {
+                            bld.m_Gauge.GaugeActvie();
+                        }
+                    }
+
+                    if (bld.m_BuildInfoUI != null)
+                    {
+                        bld.m_BuildInfoUI.InfoUpdate();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[WorldSyncManager] Error applying remote building health at ({posX:F1}, {posY:F1}): {ex.Message}");
+            }
+            finally
+            {
                 IsApplyingRemoteBuildingWork = false;
             }
         }

@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using BepInEx;
+using BepInEx.Bootstrap;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -9,16 +11,18 @@ using UnityEngine.SceneManagement;
 namespace RatopiaCoop
 {
     [BepInPlugin(PLUGIN_GUID, PLUGIN_NAME, PLUGIN_VERSION)]
-    [BepInDependency("com.ratopiacoop.unitbrain")]
+    [BepInDependency(UNITBRAIN_GUID, BepInDependency.DependencyFlags.SoftDependency)]
     public class Plugin : BaseUnityPlugin
     {
         public const string PLUGIN_GUID = "com.ratopia.coop";
         public const string PLUGIN_NAME = "Ratopia LAN Co-op Mod";
-        public const string PLUGIN_VERSION = "1.0.6";
+        public const string PLUGIN_VERSION = "1.0.7";
+        public const string UNITBRAIN_GUID = "com.ratopiacoop.unitbrain";
 
         public static Plugin Instance { get; private set; } = null!;
         public static BepInEx.Logging.ManualLogSource Log => Instance.Logger;
         private Harmony? _harmony;
+        private bool _missingUnitBrain;
 
         // Windows Win32 API for Console initialization
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -51,16 +55,85 @@ namespace RatopiaCoop
             }
             catch { }
 
-            // 2. Attach All Co-op Subsystems to persistent core GameObject with HideAndDontSave
+            // 2. Verify required dependency (RatopiaUnitBrain) BEFORE touching subsystems or Harmony patches
+            if (!IsUnitBrainAvailable(out string unitBrainStatus))
+            {
+                _missingUnitBrain = true;
+                string errMsg =
+                    $"[Plugin] [ERROR] Required mod 'RatopiaUnitBrain' ({UNITBRAIN_GUID}) is missing! ({unitBrainStatus}) " +
+                    "RatopiaCoop has been disabled for this session. Install RatopiaUnitBrain.dll into BepInEx/plugins/RatopiaUnitBrain/.";
+                Log.LogError(errMsg);
+                try
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("================================================================================");
+                    Console.WriteLine("  [ERROR] MISSING REQUIRED MOD: RatopiaUnitBrain (com.ratopiacoop.unitbrain)");
+                    Console.WriteLine($"  Details: {unitBrainStatus}");
+                    Console.WriteLine("  RatopiaCoop co-op features are DISABLED. Singleplayer remains safe.");
+                    Console.WriteLine("  Install RatopiaUnitBrain.dll to: BepInEx/plugins/RatopiaUnitBrain/");
+                    Console.WriteLine("================================================================================");
+                    Console.ResetColor();
+                }
+                catch { }
+
+                try
+                {
+                    gameObject.AddComponent<MissingUnitBrainOverlay>();
+                }
+                catch (Exception ex)
+                {
+                    Log.LogError($"[Plugin] Failed to attach MissingUnitBrainOverlay: {ex}");
+                }
+                return;
+            }
+
+            Print($"[Plugin] Dependency verified: RatopiaUnitBrain ({unitBrainStatus}).");
+
+            // 3. Initialize co-op subsystems & Harmony patches (NoInlining prevents Mono JIT from loading UnitBrain-dependent types if missing)
+            InitializeCoopSystemsAndPatches();
+        }
+
+        private static bool IsUnitBrainAvailable(out string status)
+        {
+            if (!Chainloader.PluginInfos.TryGetValue(UNITBRAIN_GUID, out var pluginInfo))
+            {
+                status = $"BepInEx Chainloader has no loaded plugin with GUID '{UNITBRAIN_GUID}'.";
+                return false;
+            }
+
+            bool assemblyLoaded = false;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (string.Equals(asm.GetName().Name, "RatopiaUnitBrain", StringComparison.OrdinalIgnoreCase))
+                {
+                    assemblyLoaded = true;
+                    break;
+                }
+            }
+
+            if (!assemblyLoaded)
+            {
+                status = "Assembly 'RatopiaUnitBrain' is not loaded in AppDomain.";
+                return false;
+            }
+
+            status = $"v{pluginInfo.Metadata.Version}";
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void InitializeCoopSystemsAndPatches()
+        {
+            // Attach All Co-op Subsystems to persistent core GameObject with HideAndDontSave
             EnsureCoreRoot();
 
-            // 3. Register SceneLoaded listener
+            // Register SceneLoaded listener
             SceneManager.sceneLoaded += (scene, mode) =>
             {
                 Print($"[Plugin] SceneLoaded: '{scene.name}' (mode: {mode})");
             };
 
-            // 4. Apply Harmony Patches class-by-class with Safe Error Isolation
+            // Apply Harmony Patches class-by-class with Safe Error Isolation
             _harmony = new Harmony(PLUGIN_GUID);
             int patchFailures = 0;
             foreach (var type in AccessTools.GetTypesFromAssembly(typeof(Plugin).Assembly))
@@ -138,6 +211,8 @@ namespace RatopiaCoop
 
         private void Update()
         {
+            if (_missingUnitBrain) return;
+
             _pluginFrameCount++;
             if (_pluginFrameCount % 300 == 0) // Heartbeat every ~5 seconds
             {
@@ -192,6 +267,133 @@ namespace RatopiaCoop
         private void OnDestroy()
         {
             _harmony?.UnpatchSelf();
+        }
+    }
+
+    internal sealed class MissingUnitBrainOverlay : MonoBehaviour
+    {
+        private const string RELEASES_URL = "https://github.com/kortonit-coop-dev/ratopia-coop/releases/latest";
+        private const int VK_F9 = 0x78;
+        private const float DEBOUNCE_COOLDOWN = 0.35f;
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        private bool _visible = true;
+        private float _lastToggleTime;
+        private Texture2D? _bgTex;
+        private Texture2D? _borderTex;
+        private GUIStyle? _panelStyle;
+        private GUIStyle? _titleStyle;
+        private GUIStyle? _bodyStyle;
+        private GUIStyle? _btnStyle;
+
+        private void Update()
+        {
+            if ((GetAsyncKeyState(VK_F9) & 0x8000) != 0 && Time.realtimeSinceStartup - _lastToggleTime >= DEBOUNCE_COOLDOWN)
+            {
+                _lastToggleTime = Time.realtimeSinceStartup;
+                _visible = !_visible;
+            }
+        }
+
+        private void EnsureStyles()
+        {
+            if (_bgTex == null)
+            {
+                _bgTex = new Texture2D(1, 1);
+                _bgTex.SetPixel(0, 0, new Color(0.10f, 0.09f, 0.12f, 0.95f));
+                _bgTex.Apply();
+            }
+
+            if (_borderTex == null)
+            {
+                _borderTex = new Texture2D(1, 1);
+                _borderTex.SetPixel(0, 0, new Color(0.90f, 0.25f, 0.25f, 1.0f));
+                _borderTex.Apply();
+            }
+
+            if (_panelStyle == null)
+            {
+                _panelStyle = new GUIStyle
+                {
+                    normal = { background = _bgTex },
+                    padding = new RectOffset(18, 18, 16, 16)
+                };
+            }
+
+            if (_titleStyle == null)
+            {
+                _titleStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 16,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = true,
+                    normal = { textColor = new Color(1.0f, 0.38f, 0.38f) }
+                };
+            }
+
+            if (_bodyStyle == null)
+            {
+                _bodyStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 13,
+                    richText = true,
+                    wordWrap = true,
+                    normal = { textColor = Color.white }
+                };
+            }
+
+            if (_btnStyle == null)
+            {
+                _btnStyle = new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 13,
+                    fontStyle = FontStyle.Bold
+                };
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (!_visible) return;
+
+            EnsureStyles();
+
+            const float width = 560f;
+            const float height = 275f;
+            Rect boxRect = new Rect((Screen.width - width) * 0.5f, 40f, width, height);
+
+            if (_borderTex != null)
+            {
+                GUI.DrawTexture(new Rect(boxRect.x - 2f, boxRect.y - 2f, boxRect.width + 4f, boxRect.height + 4f), _borderTex);
+            }
+
+            GUILayout.BeginArea(boxRect, _panelStyle);
+            GUILayout.Label("RATOPIA CO-OP: НЕ НАЙДЕН МОД RatopiaUnitBrain", _titleStyle);
+            GUILayout.Space(8);
+            GUILayout.Label(
+                "<b>Сетевой режим отключён</b>, так как не установлен обязательный мод " +
+                "<color=#ffd933>RatopiaUnitBrain</color> (com.ratopiacoop.unitbrain).\n\n" +
+                "Скачайте архив <b>RatopiaUnitBrain-Only</b> или <b>RatopiaCoop-Plugins-Only</b> со страницы GitHub Releases " +
+                "и распакуйте в папку игры так, чтобы существовал файл:\n" +
+                "<color=#88e5ff>Ratopia/BepInEx/plugins/RatopiaUnitBrain/RatopiaUnitBrain.dll</color>\n\n" +
+                "<i>Одиночная игра продолжает работать в обычном режиме. Нажмите [F9], чтобы скрыть/показать это окно.</i>",
+                _bodyStyle);
+
+            GUILayout.FlexibleSpace();
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Открыть GitHub Releases", _btnStyle, GUILayout.Height(30)))
+            {
+                Application.OpenURL(RELEASES_URL);
+            }
+            GUILayout.Space(10);
+            if (GUILayout.Button("Закрыть (играть в одиночку)", _btnStyle, GUILayout.Height(30)))
+            {
+                _visible = false;
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.EndArea();
         }
     }
 }

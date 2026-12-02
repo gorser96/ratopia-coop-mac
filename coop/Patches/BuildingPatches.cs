@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using CasselGames.Audio;
 using CasselGames.Input;
 using HarmonyLib;
@@ -11,6 +12,9 @@ namespace RatopiaCoop.Patches
     [HarmonyPatch]
     public static class BuildingPatches
     {
+        private static readonly FieldInfo? _wtgMasterField = AccessTools.Field(typeof(WorkTimeGauge), "m_Master");
+        private static readonly FieldInfo? _wtgTileField = AccessTools.Field(typeof(WorkTimeGauge), "m_Tile");
+        private static readonly FieldInfo? _miningFixValueField = AccessTools.Field(AccessTools.TypeByName("Defines"), "Mining_FixValue");
         private static bool _isSyncingBlueprint;
         private static bool _isSyncingDemolition;
         private static bool _isSyncingBuildSet;
@@ -322,6 +326,196 @@ namespace RatopiaCoop.Patches
             {
                 WorldSyncManager.Instance?.SendPlantBlueprintProgress(__instance);
             }
+        }
+
+        // --- Building Durability, NeedRepair (Fire), Repair & Demolish Synchronization ---
+
+        [HarmonyPatch(typeof(Building), nameof(Building.DurabilityUpdate))]
+        [HarmonyPrefix]
+        public static bool Building_DurabilityUpdate_Prefix()
+        {
+            if (SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
+            {
+                // Durability decay is Host-authoritative so Client buildings never catch fire out of sync
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Building), nameof(Building.SetNeedRepair), typeof(bool))]
+        [HarmonyPrefix]
+        public static bool Building_SetNeedRepair_Prefix()
+        {
+            if (SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
+            {
+                return WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Building), nameof(Building.SetNeedRepair), typeof(bool))]
+        [HarmonyPostfix]
+        public static void Building_SetNeedRepair_Postfix(Building __instance)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+
+            WorldSyncManager.Instance?.SendBuildingHealthSync(__instance);
+        }
+
+        [HarmonyPatch(typeof(BuildGauge), nameof(BuildGauge.UpdateGauge_Repair_Call), typeof(GameUnit))]
+        [HarmonyPrefix]
+        public static bool BuildGauge_UpdateGauge_Repair_Call_Prefix(BuildGauge __instance, GameUnit _unit)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
+
+            if (CoopNetManager.Instance.IsClient)
+            {
+                var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+                if (localQueen == null || _unit != localQueen)
+                {
+                    // Puppet citizens/drones on Client never advance building repair locally
+                    return false;
+                }
+
+                Building bld = __instance.m_Building;
+                if (bld.m_CurHP >= bld.m_MaxHP) return false;
+
+                float workAmount = Mathf.Max(0.001f, _unit.GetConstructingValue());
+                WorldSyncManager.Instance?.SendRequestBuildingWork(bld.Pos_Tile.x, bld.Pos_Tile.y, isDemolish: false, workAmount);
+
+                // Smooth local hammer feedback while holding completion for Host's authoritative BuildingHealthSync
+                try
+                {
+                    AudioController.PlaySFXOneShot("SFX_Work_Hammer_Repair", GameMgr.Instance._CamMgr.m_MainCam.transform.position, __instance.Tf.position);
+                    InputMgr.SetRumble(TypeSimpleRumble.Strong);
+                    _unit.UpdatePDI(PDI.Dex, 1f);
+                    float maxHold = Mathf.Max(0f, bld.m_MaxHP - 0.001f);
+                    bld.m_CurHP = Mathf.Min(maxHold, bld.m_CurHP + workAmount);
+                    if (__instance.m_Gauge != null && bld.m_Info != null && bld.m_MaxHP > 0f)
+                    {
+                        float ratio = Mathf.Clamp01(bld.m_CurHP / bld.m_MaxHP);
+                        __instance.m_Gauge.size = new Vector2(ratio * bld.m_Info.Width, __instance.m_Gauge.size.y);
+                    }
+                    if (bld.m_BuildInfoUI != null) bld.m_BuildInfoUI.InfoUpdate();
+                }
+                catch { }
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(BuildGauge), nameof(BuildGauge.UpdateGauge_Repair_Call), typeof(GameUnit))]
+        [HarmonyPostfix]
+        public static void BuildGauge_UpdateGauge_Repair_Call_Postfix(BuildGauge __instance)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+
+            WorldSyncManager.Instance?.SendBuildingHealthSync(__instance.m_Building);
+        }
+
+        [HarmonyPatch(typeof(BuildGauge), nameof(BuildGauge.UpdateGauge_Dm_Call), typeof(GameUnit))]
+        [HarmonyPrefix]
+        public static bool BuildGauge_UpdateGauge_Dm_Call_Prefix(BuildGauge __instance, GameUnit _unit)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
+
+            if (CoopNetManager.Instance.IsClient)
+            {
+                var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+                if (localQueen == null || _unit != localQueen)
+                {
+                    return false;
+                }
+
+                Building bld = __instance.m_Building;
+                if (bld.m_CurHP <= 0f) return false;
+
+                float workAmount = Mathf.Max(0.001f, _unit.GetConstructingValue());
+                WorldSyncManager.Instance?.SendRequestBuildingWork(bld.Pos_Tile.x, bld.Pos_Tile.y, isDemolish: true, workAmount);
+
+                try
+                {
+                    AudioController.PlaySFXOneShot("SFX_QueenWork_Hammer_Demolish", GameMgr.Instance._CamMgr.m_MainCam.transform.position, __instance.Tf.position);
+                    InputMgr.SetRumble(TypeSimpleRumble.Strong);
+                    _unit.UpdatePDI(PDI.Dex, 1f);
+                    bld.m_CurHP = Mathf.Max(0.001f, bld.m_CurHP - workAmount);
+                    if (__instance.m_Gauge != null && bld.m_Info != null && bld.m_MaxHP > 0f)
+                    {
+                        float ratio = Mathf.Clamp01(1f - bld.m_CurHP / bld.m_MaxHP);
+                        __instance.m_Gauge.size = new Vector2(ratio * bld.m_Info.Width, __instance.m_Gauge.size.y);
+                    }
+                    if (bld.m_BuildInfoUI != null) bld.m_BuildInfoUI.InfoUpdate();
+                }
+                catch { }
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(BuildGauge), nameof(BuildGauge.UpdateGauge_Dm_Call), typeof(GameUnit))]
+        [HarmonyPostfix]
+        public static void BuildGauge_UpdateGauge_Dm_Call_Postfix(BuildGauge __instance)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+
+            if (!__instance.m_Building.m_Demolition && __instance.m_Building.m_CurHP > 0f)
+            {
+                WorldSyncManager.Instance?.SendBuildingHealthSync(__instance.m_Building);
+            }
+        }
+
+        [HarmonyPatch(typeof(WorkTimeGauge), nameof(WorkTimeGauge.TileRepair_Call))]
+        [HarmonyPrefix]
+        public static bool WorkTimeGauge_TileRepair_Call_Prefix(WorkTimeGauge __instance)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (!CoopNetManager.Instance.IsClient) return true;
+
+            var master = _wtgMasterField?.GetValue(__instance) as GameUnit;
+            var tile = _wtgTileField?.GetValue(__instance) as C_Tile;
+            var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+            if (tile == null || localQueen == null || master != localQueen)
+            {
+                return false;
+            }
+
+            if (tile.m_HP >= tile.m_MaxHP) return false;
+
+            float baseFix = _miningFixValueField != null && _miningFixValueField.GetValue(null) is float f ? f : 10f;
+            float fixAmount = Mathf.Max(0.001f, baseFix * (1f + master.GetPDI(PDI.Dex) * 0.01f));
+            WorldSyncManager.Instance?.SendRequestTileRepair(tile.m_X, tile.m_Y, tile.IsWater, fixAmount);
+
+            try
+            {
+                AudioController.PlaySFXOneShot("SFX_QueenWork_Hammer_Repair", GameMgr.Instance._CamMgr.m_MainCam.transform.position, __instance.transform.position);
+                InputMgr.SetRumble(TypeSimpleRumble.Strong);
+                master.UpdatePDI(PDI.Dex, 1f);
+                float maxHold = Mathf.Max(0f, tile.m_MaxHP - 0.001f);
+                tile.m_HP = Mathf.Min(maxHold, tile.m_HP + fixAmount);
+                if (__instance.m_Gauge != null && tile.m_MaxHP > 0f)
+                {
+                    float ratio = Mathf.Clamp01(tile.m_HP / tile.m_MaxHP);
+                    __instance.m_Gauge.size = new Vector2(ratio, __instance.m_Gauge.size.y);
+                }
+                if (GameMgr.Instance?._OverView != null && GameMgr.Instance._OverView.m_Tile == tile)
+                {
+                    GameMgr.Instance._OverView.TileHpTxt_Update();
+                }
+            }
+            catch { }
+            return false;
         }
 
         public static void SetSyncingBuildSet(bool value)
