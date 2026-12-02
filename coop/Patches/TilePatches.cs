@@ -36,8 +36,22 @@ namespace RatopiaCoop.Patches
 
         // Hook C_Tile.DestroyTile which is called directly when a citizen/queen mines a block or when terrain changes
         [HarmonyPatch(typeof(C_Tile), "DestroyTile")]
+        [HarmonyPrefix]
+        public static void C_Tile_DestroyTile_Prefix(C_Tile __instance, out Vector3Int __state)
+        {
+            if (__instance != null)
+            {
+                __state = new Vector3Int(__instance.m_X, __instance.m_Y, __instance.m_TileType == TileType.Water ? 1 : 0);
+            }
+            else
+            {
+                __state = default;
+            }
+        }
+
+        [HarmonyPatch(typeof(C_Tile), "DestroyTile")]
         [HarmonyPostfix]
-        public static void C_Tile_DestroyTile_Postfix(C_Tile __instance)
+        public static void C_Tile_DestroyTile_Postfix(C_Tile __instance, Vector3Int __state)
         {
             if (__instance == null) return;
 
@@ -47,9 +61,9 @@ namespace RatopiaCoop.Patches
 
             if (!IsSafeToSyncTiles()) return;
 
-            int x = __instance.m_X;
-            int y = __instance.m_Y;
-            bool isWater = (__instance.m_TileType == TileType.Water);
+            int x = __state.x;
+            int y = __state.y;
+            bool isWater = (__state.z == 1);
 
             if (CoopNetManager.Instance.IsHost)
             {

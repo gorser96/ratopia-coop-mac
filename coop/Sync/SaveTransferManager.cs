@@ -31,6 +31,19 @@ namespace RatopiaCoop.Sync
         private int _totalBytesExpected;
         private int _totalChunksExpected;
         private int _chunksReceived;
+        private float _transferDeadline;
+        private const float TRANSFER_TIMEOUT_SECONDS = 120f;
+
+        /// <summary>
+        /// True while the Client has loaded (or is loading) a Host world and until returning to the Main Menu.
+        /// Used by ClientWorldSavePatches to prevent overwriting Client local saves.
+        /// </summary>
+        public static bool IsClientWorld { get; private set; }
+
+        public static void SetClientWorld(bool value)
+        {
+            IsClientWorld = value;
+        }
 
         /// <summary>
         /// Pinned host world data on the Client until LoadingSceneMgr and LoadMgr.LoadSettingC finish.
@@ -137,6 +150,32 @@ namespace RatopiaCoop.Sync
             }
         }
 
+        private void Update()
+        {
+            if (IsTransferring && Time.realtimeSinceStartup > _transferDeadline)
+            {
+                Plugin.Log.LogWarning("[SaveTransferManager] Save transfer timed out! Resetting transfer state cleanly.");
+                IsTransferring = false;
+                IsSuppressingPauseSync = false;
+                _clientReceiveBuffer = null;
+                _totalBytesExpected = 0;
+                _totalChunksExpected = 0;
+                _chunksReceived = 0;
+                ClearPendingClientWorld();
+                StatusMessage = "World transfer timed out.";
+
+                if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsHost &&
+                    QueenSyncManager.Instance?.IsDefeated != true)
+                {
+                    if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null)
+                    {
+                        GameMgr.Instance._SysMgr.SystemPause(false);
+                    }
+                    Time.timeScale = 1f;
+                }
+            }
+        }
+
         private void HandleConnected()
         {
             if (CoopNetManager.Instance.IsHost)
@@ -150,13 +189,25 @@ namespace RatopiaCoop.Sync
         {
             IsTransferring = false;
             IsSuppressingPauseSync = false;
+            _clientReceiveBuffer = null;
+            _totalBytesExpected = 0;
+            _totalChunksExpected = 0;
+            _chunksReceived = 0;
             ClearPendingClientWorld();
+            if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name != "GameScene")
+            {
+                IsClientWorld = false;
+            }
             // Ensure world is unpaused on Host if client disconnects during transfer
-            if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null)
+            if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null &&
+                QueenSyncManager.Instance?.IsDefeated != true)
             {
                 GameMgr.Instance._SysMgr.SystemPause(false);
             }
-            Time.timeScale = 1f;
+            if (QueenSyncManager.Instance?.IsDefeated != true)
+            {
+                Time.timeScale = 1f;
+            }
         }
 
         public void StartHostSaveTransfer()
@@ -170,6 +221,7 @@ namespace RatopiaCoop.Sync
             try
             {
                 IsTransferring = true;
+                _transferDeadline = Time.realtimeSinceStartup + TRANSFER_TIMEOUT_SECONDS;
                 StatusMessage = "Pausing world and generating snapshot...";
 
                 // 1. Immediately pause the game world on Host (suppress SystemPatches duplicate packet)
@@ -288,6 +340,7 @@ namespace RatopiaCoop.Sync
                     _clientReceiveBuffer = new byte[_totalBytesExpected];
                     _chunksReceived = 0;
                     IsTransferring = true;
+                    _transferDeadline = Time.realtimeSinceStartup + TRANSFER_TIMEOUT_SECONDS;
                     TransferProgress = 0f;
                     StatusMessage = $"Downloading world snapshot ({_totalBytesExpected / 1024} KB)...";
                     Plugin.Log.LogInfo($"[SaveTransferManager] Receiving save: {_totalBytesExpected} bytes in {_totalChunksExpected} chunks.");
@@ -297,6 +350,7 @@ namespace RatopiaCoop.Sync
                 {
                     if (_clientReceiveBuffer == null) return;
 
+                    _transferDeadline = Time.realtimeSinceStartup + TRANSFER_TIMEOUT_SECONDS;
                     int chunkIndex = reader.GetInt();
                     int count = reader.GetInt();
                     byte[] chunkBytes = new byte[count];
@@ -331,26 +385,33 @@ namespace RatopiaCoop.Sync
                     WorldSyncManager.Instance?.SendWorldObjectBatch();
                     ItemSyncManager.Instance?.SendFullReconciliation();
 
-                    // Unpause Host (suppress duplicate SystemPatches broadcast)
-                    IsSuppressingPauseSync = true;
-                    try
-                    {
-                        if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null)
+                        // Unpause Host (suppress duplicate SystemPatches broadcast) unless session ended in defeat
+                        bool keepDefeatPause = QueenSyncManager.Instance?.IsDefeated == true;
+                        IsSuppressingPauseSync = true;
+                        try
                         {
-                            GameMgr.Instance._SysMgr.SystemPause(false);
+                            if (!keepDefeatPause)
+                            {
+                                if (GameMgr.Instance != null && GameMgr.Instance._SysMgr != null)
+                                {
+                                    GameMgr.Instance._SysMgr.SystemPause(false);
+                                }
+                                Time.timeScale = 1f;
+                            }
                         }
-                        Time.timeScale = 1f;
-                    }
-                    finally
-                    {
-                        IsSuppressingPauseSync = false;
-                    }
+                        finally
+                        {
+                            IsSuppressingPauseSync = false;
+                        }
 
-                    // Send single authoritative unpause packet to Client
-                    NetDataWriter unpauseWriter = new NetDataWriter();
-                    unpauseWriter.Put(false);
-                    unpauseWriter.Put(1f);
-                    CoopNetManager.Instance.SendPacket(PacketType.GamePause, unpauseWriter, DeliveryMethod.ReliableOrdered);
+                        // Send single authoritative unpause packet to Client
+                        if (!keepDefeatPause)
+                        {
+                            NetDataWriter unpauseWriter = new NetDataWriter();
+                            unpauseWriter.Put(false);
+                            unpauseWriter.Put(1f);
+                            CoopNetManager.Instance.SendPacket(PacketType.GamePause, unpauseWriter, DeliveryMethod.ReliableOrdered);
+                        }
 
                     ChatManager.Instance?.AddMessage("SYSTEM", "Player 2 joined! World resumed.");
                     break;
@@ -367,6 +428,7 @@ namespace RatopiaCoop.Sync
                 if (loadedData != null)
                 {
                     File.WriteAllBytes(tempZipPath, saveBytes);
+                    IsClientWorld = true;
                     PendingClientWorldData = loadedData;
                     PendingClientWorldPath = tempZipPath;
 
@@ -467,6 +529,13 @@ namespace RatopiaCoop.Sync
                    GameMgr.Instance._TileMgr.m_GameLoading ||
                    (PlayDataMgr.Instance != null && PlayDataMgr.Instance.IsLoadGame))
             {
+                if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsClientActive)
+                {
+                    Plugin.Log.LogWarning("[SaveTransferManager] Client disconnected while waiting for GameScene load.");
+                    ClearPendingClientWorld();
+                    IsTransferring = false;
+                    yield break;
+                }
                 yield return new WaitForSecondsRealtime(0.2f);
             }
 

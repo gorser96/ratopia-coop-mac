@@ -17,6 +17,7 @@ namespace RatopiaCoop.Sync
         public bool IsApplyingRemoteWorldObject { get; private set; }
         public bool IsApplyingRemoteBuildingWork { get; private set; }
         public bool IsApplyingRemotePlantBP { get; private set; }
+        public bool IsApplyingCitizenAssignment { get; private set; }
         public GameUnit? OverrideConstructingWorkUnit { get; private set; }
         public float OverrideConstructingWorkValue { get; private set; }
 
@@ -241,6 +242,26 @@ namespace RatopiaCoop.Sync
             CoopNetManager.Instance.SendPacket(PacketType.BuildingHealthSync, writer, DeliveryMethod.ReliableOrdered);
         }
 
+        public void SendCitizenAssignment(int citizenId, byte op, Building? building, int extra)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading)
+                return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(citizenId);
+            writer.Put(op);
+            writer.Put(extra);
+            bool hasBuilding = building != null && building.m_Info != null;
+            writer.Put(hasBuilding);
+            if (building != null && building.m_Info != null)
+            {
+                writer.Put(building.m_Info.Name.ToString());
+                writer.Put(building.Pos_Tile.x);
+                writer.Put(building.Pos_Tile.y);
+            }
+            CoopNetManager.Instance.SendPacket(PacketType.CitizenAssignment, writer, DeliveryMethod.ReliableOrdered);
+        }
+
         private void SendTimeSync()
         {
             if (GameMgr.Instance == null || GameMgr.Instance._SysMgr == null) return;
@@ -378,6 +399,7 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.TimeSync:
                 {
+                    if (CoopNetManager.Instance.IsHost) break;
                     // BUG FIX #8: More robust time synchronization
                     if (reader.AvailableBytes >= 20)
                     {
@@ -395,6 +417,7 @@ namespace RatopiaCoop.Sync
                 }
                 case PacketType.GamePause:
                 {
+                    if (CoopNetManager.Instance.IsHost) break;
                     // BUG FIX #8: Immediate pause synchronization
                     if (reader.AvailableBytes >= 5)
                     {
@@ -600,6 +623,12 @@ namespace RatopiaCoop.Sync
                         BuildState state = (BuildState)reader.GetByte();
                         ApplyRemoteBuildingHealth(x, y, curHp, maxHp, state);
                     }
+                    break;
+                }
+                case PacketType.CitizenAssignment:
+                {
+                    if (SaveTransferManager.IsWorldLoading || reader.AvailableBytes < 10) break;
+                    HandleCitizenAssignmentPacket(reader);
                     break;
                 }
             }
@@ -841,6 +870,172 @@ namespace RatopiaCoop.Sync
             if (best == null) Scan(bMgr.List_HeavyWire);
             if (best == null) Scan(bMgr.List_Wallpaper);
             return best;
+        }
+
+        private static Building? FindBuildingByNameAndPos(string buildingNameStr, float posX, float posY)
+        {
+            var bMgr = GameMgr.Instance?._BuildingMgr;
+            if (bMgr == null) return null;
+
+            bool hasName = Enum.TryParse<BuildingName>(buildingNameStr, out var targetName);
+            Vector2 target = new Vector2(posX, posY);
+            Building? best = null;
+            float bestDistSq = 0.25f;
+
+            void Scan(System.Collections.IList? list)
+            {
+                if (list == null) return;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i] is Building b && b != null)
+                    {
+                        if (hasName && (b.m_Info == null || b.m_Info.Name != targetName)) continue;
+                        float d = (b.Pos_Tile - target).sqrMagnitude;
+                        if (d < bestDistSq)
+                        {
+                            bestDistSq = d;
+                            best = b;
+                        }
+                    }
+                }
+            }
+
+            Scan(bMgr.List_Building);
+            if (best == null) Scan(bMgr.List_HeavyWire);
+            if (best == null) Scan(bMgr.List_Wallpaper);
+            return best ?? FindBuildingAt(posX, posY);
+        }
+
+        private void HandleCitizenAssignmentPacket(NetDataReader reader)
+        {
+            int citizenId = reader.GetInt();
+            byte op = reader.GetByte();
+            int extra = reader.GetInt();
+            bool hasBuilding = reader.GetBool();
+            string bName = string.Empty;
+            float bx = 0f;
+            float by = 0f;
+            if (hasBuilding && reader.AvailableBytes >= 9)
+            {
+                bName = reader.GetString();
+                bx = reader.GetFloat();
+                by = reader.GetFloat();
+            }
+
+            var unitMgr = GameMgr.Instance?._T_UnitMgr;
+            var citizen = unitMgr?.List_Citizen?.Find(c => c != null && c.m_ID == citizenId);
+            if (citizen == null) return;
+
+            Building? targetBld = hasBuilding ? FindBuildingByNameAndPos(bName, bx, by) : null;
+
+            if (CoopNetManager.Instance.IsHost)
+            {
+                // Execute Client assignment request authoritatively on Host (Host Postfixes broadcast authoritative result)
+                switch (op)
+                {
+                    case 0 when targetBld != null:
+                        if (citizen.m_Job != targetBld)
+                        {
+                            if (citizen.m_Job != null) citizen.JobFire(_buffcheck: false);
+                            if (targetBld.m_BuildInfoUI != null)
+                            {
+                                targetBld.m_BuildInfoUI.UnitBatchAtJob(citizen);
+                            }
+                            else
+                            {
+                                if (targetBld.m_Master != null) targetBld.m_Master.JobFire(_buffcheck: false);
+                                targetBld.m_Master = citizen;
+                                citizen.JobSet(targetBld);
+                            }
+                        }
+                        else
+                        {
+                            SendCitizenAssignment(citizen.m_ID, 0, targetBld, 0);
+                        }
+                        break;
+                    case 1:
+                        if (citizen.m_Job != null) citizen.JobFire(extra != 0);
+                        else SendCitizenAssignment(citizen.m_ID, 1, null, 0);
+                        break;
+                    case 2 when targetBld is Building_House:
+                        if (citizen.m_Home != targetBld)
+                        {
+                            if (citizen.m_Home != null) citizen.HomeFire();
+                            citizen.HomeSet(targetBld, extra);
+                        }
+                        else
+                        {
+                            SendCitizenAssignment(citizen.m_ID, 2, targetBld, extra);
+                        }
+                        break;
+                    case 3:
+                        if (citizen.m_Home != null) citizen.HomeFire();
+                        else SendCitizenAssignment(citizen.m_ID, 3, null, 0);
+                        break;
+                }
+                return;
+            }
+
+            // Client applies authoritative Host assignment
+            try
+            {
+                IsApplyingCitizenAssignment = true;
+                switch (op)
+                {
+                    case 0 when targetBld != null:
+                        if (citizen.m_Job != targetBld)
+                        {
+                            if (citizen.m_Job != null) citizen.JobFire(_buffcheck: false);
+                            if (targetBld.m_BuildInfoUI != null)
+                            {
+                                targetBld.m_BuildInfoUI.UnitBatchAtJob(citizen);
+                            }
+                            else
+                            {
+                                if (targetBld.m_Master != null) targetBld.m_Master.JobFire(_buffcheck: false);
+                                targetBld.m_Master = citizen;
+                                citizen.JobSet(targetBld);
+                            }
+                        }
+                        break;
+                    case 1:
+                        if (citizen.m_Job != null) citizen.JobFire(extra != 0);
+                        break;
+                    case 2 when targetBld is Building_House house:
+                        if (house.Arr_Master != null && extra >= 0 && extra < house.Arr_Master.Length &&
+                            house.Arr_Master[extra] != null && house.Arr_Master[extra] != citizen)
+                        {
+                            house.Arr_Master[extra].HomeFire();
+                        }
+                        if (citizen.m_Home != null && (citizen.m_Home != targetBld || house.GetMySeatNum(citizen) != extra))
+                        {
+                            citizen.HomeFire();
+                        }
+                        if (citizen.m_Home != targetBld)
+                        {
+                            citizen.HomeSet(targetBld, extra);
+                        }
+                        break;
+                    case 3:
+                        if (citizen.m_Home != null) citizen.HomeFire();
+                        break;
+                }
+
+                if (GameMgr.Instance?._OverView != null &&
+                    (GameMgr.Instance._OverView.m_Unit == citizen ||
+                     (targetBld != null && GameMgr.Instance._OverView.m_Building == targetBld)))
+                {
+                    GameMgr.Instance._OverView.Set_Update();
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[WorldSyncManager] Failed applying citizen assignment (op={op}, id={citizenId}): {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingCitizenAssignment = false;
+            }
         }
 
         private void ApplyRemoteBlueprint(string buildNameStr, Vector2 pos, int att, int func)

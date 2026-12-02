@@ -465,6 +465,13 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        [HarmonyPatch(typeof(WorkTimeGauge), "TileUpdate_Call")]
+        [HarmonyFinalizer]
+        public static void WorkTimeGauge_TileUpdate_Call_Finalizer(C_Tile? __state)
+        {
+            WorkTimeGauge_TileUpdate_Call_Postfix(__state);
+        }
+
         [HarmonyPatch(typeof(T_Queen), "DeathCheck")]
         [HarmonyPrefix]
         public static bool DeathCheck_Prefix(T_Queen __instance, int _key)
@@ -472,10 +479,22 @@ namespace RatopiaCoop.Patches
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
             {
                 var queenMgr = QueenSyncManager.Instance;
-                if (queenMgr != null && !queenMgr.IsBothDown())
+                if (queenMgr != null && !queenMgr.IsApplyingDefeat)
                 {
+                    if (_key == -999 || _key == -1999)
+                    {
+                        if (CoopNetManager.Instance.IsHost)
+                        {
+                            queenMgr.EndSessionDefeat(_key);
+                        }
+                        return false;
+                    }
+                    if (queenMgr.IsDefeated)
+                    {
+                        return false;
+                    }
                     queenMgr.SetDowned(__instance);
-                    return false; // Prevent game over trigger
+                    return false; // Prevent premature game over while one Queen is alive
                 }
             }
 
@@ -528,6 +547,16 @@ namespace RatopiaCoop.Patches
                 QueenSyncManager.Instance != null && __instance == QueenSyncManager.Instance.LocalCharacter)
             {
                 QueenSyncManager.Instance.SendPlayerAction(PlayerActionType.SwordAttack);
+            }
+        }
+
+        [HarmonyPatch(typeof(T_Queen), "SwdAtk_Call")]
+        [HarmonyFinalizer]
+        public static void SwdAtk_Call_Finalizer(bool __state)
+        {
+            if (__state)
+            {
+                CombatPatches.IsLocalPlayerAttacking = false;
             }
         }
 

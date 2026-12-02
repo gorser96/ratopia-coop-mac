@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using CasselGames.UI;
 using HarmonyLib;
 using RatopiaCoop.Network;
@@ -206,7 +208,7 @@ namespace RatopiaCoop.Patches
         [HarmonyPrefix]
         public static bool SaveAlarmUI_CallAutoSave_Prefix()
         {
-            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
+            if (SaveTransferManager.IsClientWorld || (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient))
             {
                 SaveLoadConfigure.USE_AUTOSAVE = false;
                 return false;
@@ -214,5 +216,37 @@ namespace RatopiaCoop.Patches
             return true;
         }
         #endregion
+    }
+
+    /// <summary>
+    /// Blocks manual and automatic disk world saves on Client while playing a Host's world
+    /// so the Client cannot overwrite their own local singleplayer saves with the Host's snapshot.
+    /// </summary>
+    [HarmonyPatch]
+    public static class ClientWorldSavePatches
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            foreach (var method in typeof(SaveLoadMgr).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance))
+            {
+                if (method.Name == "SaveAsync_Zip" || method.Name == "ShowSaveUI")
+                {
+                    yield return method;
+                }
+            }
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix()
+        {
+            bool isClient = SaveTransferManager.IsClientWorld ||
+                (CoopNetManager.Instance != null && (CoopNetManager.Instance.IsClientActive || (CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)));
+            if (isClient)
+            {
+                Plugin.Log.LogInfo("[ClientWorldSavePatches] Blocked SaveLoadMgr write/UI while Client is in Host world.");
+                return false;
+            }
+            return true;
+        }
     }
 }

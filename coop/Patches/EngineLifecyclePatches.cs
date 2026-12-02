@@ -54,6 +54,11 @@ namespace RatopiaCoop.Patches
         public static void TitleUI_Show_Postfix()
         {
             Plugin.Print("[Lifecycle] >>> TitleUI.Show reached! Main Menu is actively visible on screen! <<<");
+            if (RatopiaCoop.Network.CoopNetManager.Instance == null ||
+                (!RatopiaCoop.Network.CoopNetManager.Instance.IsClientActive && !RatopiaCoop.Sync.SaveTransferManager.HasPendingClientLoad))
+            {
+                RatopiaCoop.Sync.SaveTransferManager.SetClientWorld(false);
+            }
         }
 
         public static void AttachToPersistentGameObject(GameObject targetObj)

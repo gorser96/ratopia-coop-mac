@@ -193,6 +193,17 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        [HarmonyPatch(typeof(BP_Building), nameof(BP_Building.BuildingUpdate_Call), typeof(GameUnit))]
+        [HarmonyFinalizer]
+        public static void BP_Building_BuildingUpdate_Call_Finalizer(bool __state)
+        {
+            if (__state)
+            {
+                _hasActiveBpFuncNum = false;
+                _activeBpFuncNum = 0;
+            }
+        }
+
         // Construction completion is Host-authoritative and replicates BuildSet + funcNum to Client
         [HarmonyPatch(typeof(BuildingMgr), "BuildSet", typeof(BuildingName), typeof(Vector2), typeof(int))]
         [HarmonyPostfix]

@@ -34,6 +34,8 @@ namespace RatopiaCoop.Sync
         public bool IsRemoteDowned { get; private set; }
         public bool IsLocalQueenDowned => IsLocalDowned;
         public bool IsRemoteQueenDowned => IsRemoteDowned;
+        public bool IsDefeated { get; private set; }
+        public bool IsApplyingDefeat { get; private set; }
 
         private T_Queen? _originalHostQueen;
         private float _syncInterval = 1f / 30f; // 30 Hz
@@ -95,6 +97,12 @@ namespace RatopiaCoop.Sync
             // Auto-setup characters when game world is ready AND only when in Co-op mode
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
             {
+                if (CoopNetManager.Instance.IsHost && !SaveTransferManager.IsWorldLoading &&
+                    IsBothDown() && !IsDefeated)
+                {
+                    EndSessionDefeat(0);
+                }
+
                 var tileMgr = GameMgr.Instance?._TileMgr;
                 bool isWorldReady = tileMgr != null && !tileMgr.m_MapLoading && !tileMgr.m_GameLoading && !SaveTransferManager.IsWorldLoading;
 
@@ -933,6 +941,38 @@ namespace RatopiaCoop.Sync
             return IsLocalDowned && IsRemoteDowned;
         }
 
+        public void EndSessionDefeat(int key)
+        {
+            if (IsDefeated || LocalCharacter == null) return;
+            IsDefeated = true;
+
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost)
+            {
+                NetDataWriter writer = new NetDataWriter();
+                writer.Put(key);
+                CoopNetManager.Instance.SendPacket(PacketType.SessionDefeat, writer, DeliveryMethod.ReliableOrdered);
+            }
+
+            TriggerLocalDefeat(key);
+        }
+
+        private void TriggerLocalDefeat(int key)
+        {
+            T_Queen? target = HostQueen ?? LocalCharacter;
+            if (target == null) return;
+
+            IsApplyingDefeat = true;
+            try
+            {
+                Plugin.Log.LogInfo($"[QueenSyncManager] Executing authoritative defeat sequence (key={key}).");
+                target.DeathCheck(key);
+            }
+            finally
+            {
+                IsApplyingDefeat = false;
+            }
+        }
+
         public void ReviveCharacter(T_Queen character)
         {
             if (character == LocalCharacter)
@@ -1119,6 +1159,15 @@ namespace RatopiaCoop.Sync
 
                 Plugin.Log.LogInfo($"[QueenSyncManager] Remote profile updated: nick='{RemoteNickname}', customColor={RemoteHasCustomColor} (#{hex}), hasSkin={!string.IsNullOrEmpty(RemoteSkinJson)}");
             }
+            else if (type == PacketType.SessionDefeat)
+            {
+                int defeatKey = reader.AvailableBytes >= 4 ? reader.GetInt() : 0;
+                if (!IsDefeated)
+                {
+                    IsDefeated = true;
+                    TriggerLocalDefeat(defeatKey);
+                }
+            }
         }
 
         private void HandleConnected()
@@ -1157,6 +1206,8 @@ namespace RatopiaCoop.Sync
             _originalHostQueen = null;
             IsLocalDowned = false;
             IsRemoteDowned = false;
+            IsDefeated = false;
+            IsApplyingDefeat = false;
             RemoteNickname = string.Empty;
             RemoteHasCustomColor = false;
             RemoteTagColor = Color.white;

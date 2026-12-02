@@ -44,6 +44,13 @@ namespace RatopiaCoop.Patches
             IsLocalPlayerAttacking = __state;
         }
 
+        [HarmonyPatch(typeof(Bow_Arrow), "OnTriggerEnter2D", new Type[] { typeof(Collider2D) })]
+        [HarmonyFinalizer]
+        public static void Bow_Arrow_OnTriggerEnter2D_Finalizer(bool __state)
+        {
+            IsLocalPlayerAttacking = __state;
+        }
+
         [HarmonyPatch(typeof(EnergyBolt), "OnTriggerEnter2D", new Type[] { typeof(Collider2D) })]
         [HarmonyPrefix]
         public static bool EnergyBolt_OnTriggerEnter2D_Prefix(EnergyBolt __instance, out bool __state)
@@ -67,6 +74,13 @@ namespace RatopiaCoop.Patches
         [HarmonyPatch(typeof(EnergyBolt), "OnTriggerEnter2D", new Type[] { typeof(Collider2D) })]
         [HarmonyPostfix]
         public static void EnergyBolt_OnTriggerEnter2D_Postfix(bool __state)
+        {
+            IsLocalPlayerAttacking = __state;
+        }
+
+        [HarmonyPatch(typeof(EnergyBolt), "OnTriggerEnter2D", new Type[] { typeof(Collider2D) })]
+        [HarmonyFinalizer]
+        public static void EnergyBolt_OnTriggerEnter2D_Finalizer(bool __state)
         {
             IsLocalPlayerAttacking = __state;
         }

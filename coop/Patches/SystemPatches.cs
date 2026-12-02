@@ -27,7 +27,7 @@ namespace RatopiaCoop.Patches
             if (tileMgr == null || tileMgr.m_MapLoading || tileMgr.m_GameLoading)
                 return false;
 
-            if (QueenSyncManager.Instance != null && QueenSyncManager.Instance.IsBothDown())
+            if (QueenSyncManager.Instance != null && (QueenSyncManager.Instance.IsBothDown() || QueenSyncManager.Instance.IsDefeated))
                 return false;
 
             return true;
@@ -61,6 +61,17 @@ namespace RatopiaCoop.Patches
                 writer.Put(Time.timeScale);
                 CoopNetManager.Instance.SendPacket(PacketType.GamePause, writer, DeliveryMethod.ReliableOrdered);
             }
+        }
+
+        [HarmonyPatch(typeof(SystemMgr), nameof(SystemMgr.SetTimeScale), new System.Type[] { typeof(float) })]
+        [HarmonyPrefix]
+        public static bool SetTimeScale_Prefix()
+        {
+            // Only Host (or network pause replication) controls world time scale in Co-op
+            return _isApplyingNetworkPause ||
+                   CoopNetManager.Instance == null ||
+                   !CoopNetManager.Instance.IsConnected ||
+                   !CoopNetManager.Instance.IsClient;
         }
 
         [HarmonyPatch(typeof(SystemMgr), nameof(SystemMgr.SetTimeScale), new System.Type[] { typeof(float) })]
