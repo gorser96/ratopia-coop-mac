@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using RatopiaCoop.Network;
@@ -634,6 +635,67 @@ namespace RatopiaCoop.Sync
             }
         }
 
+        private static MethodInfo? _destroyTileMethod;
+        private static ParameterInfo[]? _destroyTileParams;
+        private static bool _destroyTileResolved;
+
+        private static void InvokeDestroyTile(C_Tile tile, bool dirCheck, bool wCheck = true)
+        {
+            if (tile == null) return;
+
+            if (!_destroyTileResolved)
+            {
+                _destroyTileResolved = true;
+                MethodInfo? best = null;
+                ParameterInfo[]? bestParams = null;
+                foreach (var m in typeof(C_Tile).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                {
+                    if (m.Name != "DestroyTile") continue;
+                    var ps = m.GetParameters();
+                    if (best == null || ps.Length > bestParams!.Length)
+                    {
+                        best = m;
+                        bestParams = ps;
+                    }
+                }
+                _destroyTileMethod = best;
+                _destroyTileParams = bestParams;
+            }
+
+            if (_destroyTileMethod == null || _destroyTileParams == null)
+            {
+                Plugin.Log.LogError("[WorldSyncManager] Could not resolve C_Tile.DestroyTile via reflection.");
+                return;
+            }
+
+            var args = new object?[_destroyTileParams.Length];
+            for (int i = 0; i < _destroyTileParams.Length; i++)
+            {
+                if (i == 0 && _destroyTileParams[i].ParameterType == typeof(bool))
+                {
+                    args[i] = dirCheck;
+                }
+                else if (i == 1 && _destroyTileParams[i].ParameterType == typeof(bool))
+                {
+                    args[i] = wCheck;
+                }
+                else if (_destroyTileParams[i].HasDefaultValue)
+                {
+                    args[i] = _destroyTileParams[i].DefaultValue;
+                }
+                else if (_destroyTileParams[i].ParameterType.IsValueType)
+                {
+                    args[i] = Activator.CreateInstance(_destroyTileParams[i].ParameterType);
+                }
+                else
+                {
+                    args[i] = null;
+                }
+            }
+
+            _destroyTileMethod.Invoke(tile, args);
+        }
+
         private void HandleClientMineTileRequest(int x, int y, bool isWater)
         {
             var tileMgr = GameMgr.Instance?._TileMgr;
@@ -643,7 +705,7 @@ namespace RatopiaCoop.Sync
             if (tile != null && !tile.IsDestroy)
             {
                 // Host destroys the tile normally; TilePatches will broadcast TileDestroyed to Client
-                tile.DestroyTile(Dir_check: !isWater);
+                InvokeDestroyTile(tile, !isWater);
             }
         }
 
@@ -661,7 +723,7 @@ namespace RatopiaCoop.Sync
                     if (waterTile != null && !waterTile.IsDestroy)
                     {
                         DetachPuppetWorkGauges(waterTile);
-                        waterTile.DestroyTile(Dir_check: false);
+                        InvokeDestroyTile(waterTile, false);
                     }
                 }
                 else
@@ -670,7 +732,7 @@ namespace RatopiaCoop.Sync
                     if (mainTile != null && !mainTile.IsDestroy)
                     {
                         DetachPuppetWorkGauges(mainTile);
-                        mainTile.DestroyTile(Dir_check: true);
+                        InvokeDestroyTile(mainTile, true);
                     }
                 }
             }

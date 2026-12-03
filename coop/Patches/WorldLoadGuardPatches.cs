@@ -26,7 +26,7 @@ namespace RatopiaCoop.Patches
             return CoopGUI.Instance != null && CoopGUI.Instance.IsPointerOverGUI();
         }
 
-        private static bool ShouldBlockLocalMenuLoad()
+        internal static bool ShouldBlockLocalMenuLoad()
         {
             if (CoopGUI.Instance != null && (CoopGUI.Instance.IsMenuVisible || CoopGUI.Instance.IsPointerOverGUI()))
                 return true;
@@ -118,18 +118,6 @@ namespace RatopiaCoop.Patches
             if (ShouldBlockLocalMenuLoad())
             {
                 Plugin.Log.LogInfo("[WorldLoadGuardPatches] Blocked LoadMenuUI.Load while Co-op menu or client session is active.");
-                return false;
-            }
-            return true;
-        }
-
-        [HarmonyPatch(typeof(LoadMenuUI), "OnLegacyLoadEvent")]
-        [HarmonyPrefix]
-        public static bool LoadMenuUI_OnLegacyLoadEvent_Prefix()
-        {
-            if (ShouldBlockLocalMenuLoad())
-            {
-                Plugin.Log.LogInfo("[WorldLoadGuardPatches] Blocked LoadMenuUI.OnLegacyLoadEvent while Co-op menu or client session is active.");
                 return false;
             }
             return true;
@@ -244,6 +232,33 @@ namespace RatopiaCoop.Patches
             if (isClient)
             {
                 Plugin.Log.LogInfo("[ClientWorldSavePatches] Blocked SaveLoadMgr write/UI while Client is in Host world.");
+                return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Optional guard for LoadMenuUI.OnLegacyLoadEvent (removed in newer Ratopia updates such as 1.0.0600).
+    /// </summary>
+    [HarmonyPatch]
+    public static class LegacyLoadMenuGuardPatch
+    {
+        private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var method = AccessTools.Method(typeof(LoadMenuUI), "OnLegacyLoadEvent");
+            if (method != null)
+            {
+                yield return method;
+            }
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix()
+        {
+            if (WorldLoadGuardPatches.ShouldBlockLocalMenuLoad())
+            {
+                Plugin.Log.LogInfo("[LegacyLoadMenuGuardPatch] Blocked LoadMenuUI.OnLegacyLoadEvent while Co-op menu or client session is active.");
                 return false;
             }
             return true;
