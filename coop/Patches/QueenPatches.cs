@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -635,6 +636,228 @@ namespace RatopiaCoop.Patches
             if (__instance.m_QueenCharacterInfo != null && __instance.m_QueenCharacterInfo.List_Ability == null)
                 __instance.m_QueenCharacterInfo = null;
             return true;
+        }
+
+        private static readonly MethodInfo? _gameUnitInitMethod = AccessTools.Method(typeof(GameUnit), "Init");
+        private static readonly FieldInfo? _queenSkeletonSeparatorField = AccessTools.Field(typeof(T_Queen), "m_SkeletonSeperator");
+        private static readonly FieldInfo? _queenFlagFollowerField = AccessTools.Field(typeof(T_Queen), "Obj_FlagFollower");
+        private static readonly FieldInfo? _queenSpineWikiField = AccessTools.Field(typeof(T_Queen), "Spine_Wiki");
+        private static readonly FieldInfo? _queenNatureSpeedField = AccessTools.Field(typeof(T_Queen), "m_NatureTilePlusSpeed");
+        private static readonly FieldInfo? _queenBuildSpeedField = AccessTools.Field(typeof(T_Queen), "m_BuildTilePlusSpeed");
+        private static readonly FieldInfo? _queenStartInitField = AccessTools.Field(typeof(T_Queen), "StartInit");
+        private static readonly FieldInfo? _queenTxtResNumField = AccessTools.Field(typeof(T_Queen), "Txt_ResNum");
+        private static readonly FieldInfo? _queenObjResNumField = AccessTools.Field(typeof(T_Queen), "Obj_ResNum");
+        private static readonly FieldInfo? _queenHappyField = AccessTools.Field(typeof(GameUnit), "m_Happy");
+        private static readonly FieldInfo? _queenPlusSatietyField = AccessTools.Field(typeof(T_Queen), "m_PlusSatiety");
+
+        [HarmonyPatch(typeof(T_Queen), "Awake")]
+        [HarmonyPrefix]
+        public static bool T_Queen_Awake_Prefix(T_Queen __instance)
+        {
+            if (!QueenSyncManager.IsSpawningPlayer2 || __instance == null)
+                return true;
+
+            try
+            {
+                __instance.m_ID = 778;
+                __instance.gameObject.name = "Player2_Worker";
+                __instance.m_MyPetIndex = 0;
+                __instance.m_UnitKind = UnitKind.Queen;
+                __instance.m_UnitName = "Worker Rat";
+
+                if (_queenObjResNumField?.GetValue(__instance) == null)
+                {
+                    var txt = _queenTxtResNumField?.GetValue(__instance) as Component;
+                    if (txt != null) _queenObjResNumField?.SetValue(__instance, txt.gameObject);
+                }
+
+                _gameUnitInitMethod?.Invoke(__instance, null);
+
+                if (_queenSkeletonSeparatorField?.GetValue(__instance) is Spine.Unity.SkeletonRenderSeparator sep && sep != null)
+                {
+                    sep.enabled = false;
+                }
+                if (_queenFlagFollowerField?.GetValue(__instance) is GameObject flagFollower && flagFollower != null)
+                {
+                    flagFollower.SetActive(false);
+                }
+                __instance.IsUseTotemInit = false;
+                if (_queenSpineWikiField?.GetValue(__instance) is Component spineWiki && spineWiki != null)
+                {
+                    spineWiki.gameObject.SetActive(false);
+                }
+
+                _queenNatureSpeedField?.SetValue(__instance, 0f);
+                _queenBuildSpeedField?.SetValue(__instance, 0f);
+                __instance.m_WeaponInfo = null;
+                __instance.m_ClothesInfo = null;
+                __instance.m_AccessoryInfo = null;
+                __instance.m_OrderEnable = true;
+                __instance.m_CamChasing = false;
+                __instance.m_CommandMode = false;
+                __instance.m_WeaponOn = false;
+                _queenStartInitField?.SetValue(__instance, true);
+                __instance.m_QueenInteract = true;
+                __instance.gameObject.SetActive(false);
+                _queenHappyField?.SetValue(__instance, new float[6]);
+                __instance.m_Fatigue = 70f;
+                _queenPlusSatietyField?.SetValue(__instance, 0);
+                __instance.m_QueenAbilityPoint = 0;
+                __instance.IsSkillActivate = false;
+                __instance.m_PassiveSkill = null;
+                __instance.m_CamBottomHeight = 0.5f;
+                if (__instance.m_CourseFoodSlot != null) __instance.m_CourseFoodSlot.gameObject.SetActive(false);
+
+                var allTeam = GameMgr.Instance?._T_UnitMgr?.List_AllTeam;
+                if (allTeam != null && !allTeam.Contains(__instance))
+                {
+                    allTeam.Add(__instance);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[QueenPatches] Safe Player2 Awake fallback warning: {ex.Message}");
+            }
+
+            // Skip vanilla Awake side effects on HostQueen's shared HUD (m_SkillKey.SkillLock) & free _EditorMgr.StartRp
+            return false;
+        }
+
+        [HarmonyPatch(typeof(T_Queen), "Start")]
+        [HarmonyPrefix]
+        public static bool T_Queen_Start_Prefix(T_Queen __instance)
+        {
+            if (__instance == null || CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected)
+                return true;
+
+            bool isPlayer2 = __instance.m_ID == 778 || __instance == QueenSyncManager.Instance?.Player2Worker;
+            if (!isPlayer2)
+                return true;
+
+            // Never allow Start() to reset restored stats/gear back to defaults on New Game frame N+1
+            _queenStartInitField?.SetValue(__instance, true);
+
+            if (CoopNetManager.Instance.IsHost)
+            {
+                // Host's Player2Worker is a remote puppet: skip m_CamMgr & shared Host m_HotKey_Weapon HUD calls
+                if (__instance.m_CheckBox != null) __instance.m_CheckBox.Pos_Center = new Vector2Int(1, 0);
+                if (__instance.m_Spine != null && __instance.m_Spine.skeleton != null)
+                {
+                    __instance.FlipX(__instance.m_Spine.skeleton.ScaleX == 1f);
+                }
+                __instance.IsSpaceOut = (PlayDataMgr.Instance != null && PlayDataMgr.Instance.IsSpaceOut) ? 1 : 0;
+                __instance.PDI_Calculate();
+                return false;
+            }
+
+            return true;
+        }
+
+        // 12. Player 2 Progression Sync & Per-World Host Persistence
+        [HarmonyPatch(typeof(T_Queen), nameof(T_Queen.SetMyPet), new Type[] { typeof(int) })]
+        [HarmonyPrefix]
+        public static bool SetMyPet_Prefix(T_Queen __instance)
+        {
+            var qm = QueenSyncManager.Instance;
+            if (qm != null && qm.IsApplyingPlayer2Progress && __instance != null && __instance != qm.LocalCharacter)
+            {
+                // Avoid remote puppet Player2Worker hijacking Host's singleton m_Shrew on perk restore
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(T_Queen), nameof(T_Queen.AddQueenAbility), new Type[] { typeof(QueenAbilityInfo), typeof(bool) })]
+        [HarmonyPostfix]
+        public static void AddQueenAbility_Postfix(T_Queen __instance, bool __result)
+        {
+            if (!__result || __instance == null) return;
+            var qm = QueenSyncManager.Instance;
+            if (qm == null || qm.IsApplyingPlayer2Progress) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return;
+
+            if (CoopNetManager.Instance.IsClient && __instance == qm.LocalCharacter)
+            {
+                qm.MarkLocalProgressDirty(urgent: true);
+            }
+        }
+
+        [HarmonyPatch(typeof(T_Queen), nameof(T_Queen.ResetAllQueenAbility))]
+        [HarmonyPostfix]
+        public static void ResetAllQueenAbility_Postfix(T_Queen __instance)
+        {
+            if (__instance == null) return;
+            var qm = QueenSyncManager.Instance;
+            if (qm == null || qm.IsApplyingPlayer2Progress) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return;
+
+            if (CoopNetManager.Instance.IsClient && __instance == qm.LocalCharacter)
+            {
+                qm.MarkLocalProgressDirty(urgent: true);
+            }
+        }
+
+        [HarmonyPatch(typeof(T_Queen), nameof(T_Queen.SkillEquip), new Type[] { typeof(int), typeof(int), typeof(bool) })]
+        [HarmonyPostfix]
+        public static void SkillEquip_Postfix(T_Queen __instance)
+        {
+            if (__instance == null) return;
+            var qm = QueenSyncManager.Instance;
+            if (qm == null || qm.IsApplyingPlayer2Progress) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return;
+
+            if (CoopNetManager.Instance.IsClient && __instance == qm.LocalCharacter)
+            {
+                qm.MarkLocalProgressDirty(urgent: true);
+            }
+        }
+
+        [HarmonyPatch(typeof(GameUnit), nameof(GameUnit.UpdatePDI), new Type[] { typeof(PDI), typeof(float) })]
+        [HarmonyPrefix]
+        public static void GameUnit_UpdatePDI_Prefix(GameUnit __instance, out int __state)
+        {
+            __state = __instance != null ? (__instance.m_Power + __instance.m_Dex + __instance.m_Int) : 0;
+        }
+
+        [HarmonyPatch(typeof(GameUnit), nameof(GameUnit.UpdatePDI), new Type[] { typeof(PDI), typeof(float) })]
+        [HarmonyPostfix]
+        public static void GameUnit_UpdatePDI_Postfix(GameUnit __instance, int __state)
+        {
+            if (__instance is not T_Queen q) return;
+            var qm = QueenSyncManager.Instance;
+            if (qm == null || qm.IsApplyingPlayer2Progress) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return;
+
+            if (CoopNetManager.Instance.IsClient && q == qm.LocalCharacter)
+            {
+                int nowSum = q.m_Power + q.m_Dex + q.m_Int;
+                qm.MarkLocalProgressDirty(urgent: nowSum != __state);
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayDataMgr), nameof(PlayDataMgr.Save))]
+        [HarmonyPostfix]
+        public static void PlayDataMgr_Save_Postfix()
+        {
+            if (SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+
+            QueenSyncManager.Instance?.SaveHostPlayer2ProgressImmediate();
+        }
+
+        [HarmonyPatch(typeof(T_Queen), nameof(T_Queen.ItemEquip), new Type[] { typeof(ItemInfo), typeof(bool) })]
+        [HarmonyPostfix]
+        public static void ItemEquip_Postfix(T_Queen __instance)
+        {
+            if (__instance == null) return;
+            var qm = QueenSyncManager.Instance;
+            if (qm == null || qm.IsApplyingPlayer2Progress) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return;
+
+            if (CoopNetManager.Instance.IsClient && __instance == qm.LocalCharacter)
+            {
+                qm.MarkLocalProgressDirty(urgent: true);
+            }
         }
     }
 }

@@ -23,7 +23,8 @@ namespace RatopiaCoop.Network
         PlayerRevived = 0x24,
         PlayerHealthUpdate = 0x25,  // BUG FIX #4: Immediate HP sync
         SceneTransition = 0x26,      // BUG FIX #3: Position preservation during scene changes
-        PlayerProfileSync = 0x27,    // Player custom nickname & world-tag color sync
+        PlayerProfileSync = 0x27,    // Player custom nickname, world-tag color & skin sync
+        PlayerProgressSync = 0x28,   // Player 2 stats, XP, Queen abilities, perk points & skills per-world sync
         CitizenAssignment = 0x2C,    // Worker job/home assignment request & authoritative sync
         SessionDefeat = 0x2F,        // Shared game-over / defeat notification from Host
 

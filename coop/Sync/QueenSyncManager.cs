@@ -1,4 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using CasselGames;
 using CasselGames.Data;
 using LiteNetLib;
@@ -64,6 +69,17 @@ namespace RatopiaCoop.Sync
         public string RemoteSkinJson { get; private set; } = string.Empty;
         private bool _remoteSkinApplied = false;
 
+        // Player 2 per-world progression & skills persistence / sync
+        public static bool IsSpawningPlayer2 { get; private set; }
+        public bool IsApplyingPlayer2Progress { get; private set; }
+        private Player2ProgressData? _hostCachedPlayer2Progress;
+        private bool _clientProgressReady;
+        private bool _localProgressDirty;
+        private bool _localProgressUrgent;
+        private int _clientGrantedProsperityLevel = 1;
+        private float _lastProgressSendTime;
+        private float _lastHostDiskSaveTime;
+
         private void Awake()
         {
             if (Instance == null)
@@ -128,6 +144,9 @@ namespace RatopiaCoop.Sync
 
                     // Revive proximity logic
                     UpdateReviveLogic();
+
+                    // Flush Player 2 XP / perk / skill progression updates
+                    FlushLocalProgressIfNeeded();
                 }
             }
         }
@@ -276,6 +295,9 @@ namespace RatopiaCoop.Sync
                 // Share custom nickname, tag color, and skin once characters are linked
                 SendLocalProfile();
 
+                // Restore or initialize Player 2 stats, perks & skills for this world
+                InitializePlayer2ProgressOnSetup();
+
                 Plugin.Log.LogInfo($"[QueenSyncManager] Characters linked. Local: {LocalCharacter?.name} (ID: {LocalCharacter?.m_ID}), Remote: {RemoteCharacter?.name} (ID: {RemoteCharacter?.m_ID})");
             }
             else
@@ -292,7 +314,10 @@ namespace RatopiaCoop.Sync
         {
             if (worker == null) return;
 
-            worker.m_AccessoryInfo = null; // Worker rat does not wear royal crown
+            if (worker.m_AccessoryInfo != null && worker.m_AccessoryInfo.List_Ability == null)
+            {
+                worker.m_AccessoryInfo = null;
+            }
 
             if (worker.m_WeaponInfo != null && worker.m_WeaponInfo.List_Ability == null)
             {
@@ -445,9 +470,18 @@ namespace RatopiaCoop.Sync
             }
 
             Plugin.Log.LogInfo("[QueenSyncManager] Creating new Player2_Worker unit.");
-            // Clone host Queen safely to create Player 2 worker unit
+            // Clone host Queen safely to create Player 2 worker unit without Awake polluting Host HUD / Research Points
             var hostObj = hostQueen.gameObject;
-            GameObject workerObj = Instantiate(hostObj, hostObj.transform.parent);
+            GameObject workerObj;
+            IsSpawningPlayer2 = true;
+            try
+            {
+                workerObj = Instantiate(hostObj, hostObj.transform.parent);
+            }
+            finally
+            {
+                IsSpawningPlayer2 = false;
+            }
 
             // Re-ensure host object remains active
             hostObj.SetActive(true);
@@ -762,6 +796,12 @@ namespace RatopiaCoop.Sync
 
                 queen.m_SkinInfo = skinInfo;
                 queen.m_Gender = skinData.Gender;
+                var charInfo = skinData.GetCharacterInfo();
+                if (charInfo != null)
+                {
+                    queen.m_QueenCharacterInfo = charInfo;
+                }
+                queen.PDI_Calculate();
 
                 if ((queen.m_WeaponOn || queen.m_Skin_Weapon) && queen.m_WeaponName != WeaponName.None)
                 {
@@ -1168,6 +1208,10 @@ namespace RatopiaCoop.Sync
                     TriggerLocalDefeat(defeatKey);
                 }
             }
+            else if (type == PacketType.PlayerProgressSync)
+            {
+                HandlePlayerProgressPacket(reader);
+            }
         }
 
         private void HandleConnected()
@@ -1184,6 +1228,11 @@ namespace RatopiaCoop.Sync
         private void HandleDisconnected()
         {
             Plugin.Log.LogInfo("[QueenSyncManager] Disconnected. Cleaning up characters to prevent duplication on reconnect.");
+
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsHost)
+            {
+                SaveHostPlayer2ProgressImmediate();
+            }
 
             // BUG FIX #1: Destroy Player2Worker GameObject cleanly to prevent duplication or dangling MEC coroutines
             if (Player2Worker != null && Player2Worker.gameObject != null)
@@ -1213,6 +1262,11 @@ namespace RatopiaCoop.Sync
             RemoteTagColor = Color.white;
             RemoteSkinJson = string.Empty;
             _remoteSkinApplied = false;
+            _hostCachedPlayer2Progress = null;
+            _clientProgressReady = false;
+            _localProgressDirty = false;
+            _localProgressUrgent = false;
+            _clientGrantedProsperityLevel = 1;
             _lastLocalPosition = Vector3.zero;
             _lastRemotePosition = Vector3.zero;
             _pendingSceneLoad = false;
@@ -1375,5 +1429,752 @@ namespace RatopiaCoop.Sync
 
             _pendingSceneLoad = false;
         }
+
+        private void OnApplicationQuit()
+        {
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost)
+            {
+                SaveHostPlayer2ProgressImmediate();
+            }
+        }
+
+        #region Player 2 Progression & Per-World Host Persistence
+
+        private sealed class Player2ProgressData
+        {
+            public int Power = 3;
+            public int Dex = 3;
+            public int Int = 3;
+            public float PowerExp;
+            public float DexExp;
+            public float IntExp;
+            public int AbilityPoints;
+            public int GrantedProsperityLevel = 1;
+            public List<int> AbilityIds = new List<int>();
+            public bool IsSkillActivate;
+            public int PassiveSkillIndex = -1;
+            public int ActiveSkillIndex = -1;
+            public float SkillVarTime;
+            public float SkillFillAmount;
+            public int WeaponId = -1;
+            public int ClothesId = -1;
+            public int AccessoryId = -1;
+            public bool WeaponOn;
+            public List<int> MyWeapons = new List<int>();
+            public List<int> MyClothes = new List<int>();
+            public List<int> MyAccessories = new List<int>();
+            public float CurHP = -1f;
+            public float Fatigue = 70f;
+
+            public static Player2ProgressData CaptureFromQueen(T_Queen queen, int grantedProsperityLevel, bool includeHudSkill)
+            {
+                var data = new Player2ProgressData
+                {
+                    Power = Mathf.Max(1, queen.m_Power),
+                    Dex = Mathf.Max(1, queen.m_Dex),
+                    Int = Mathf.Max(1, queen.m_Int),
+                    PowerExp = Mathf.Max(0f, queen.m_PowerExp),
+                    DexExp = Mathf.Max(0f, queen.m_DexExp),
+                    IntExp = Mathf.Max(0f, queen.m_IntExp),
+                    AbilityPoints = Mathf.Max(0, queen.m_QueenAbilityPoint),
+                    GrantedProsperityLevel = Mathf.Max(1, grantedProsperityLevel),
+                    IsSkillActivate = queen.IsSkillActivate,
+                    PassiveSkillIndex = queen.m_PassiveSkill != null ? queen.m_PassiveSkill.Index : -1,
+                    ActiveSkillIndex = (includeHudSkill && queen.m_SkillKey != null && queen.m_SkillKey.m_ActiveSkill != null)
+                        ? queen.m_SkillKey.m_ActiveSkill.Index
+                        : -1,
+                    SkillVarTime = (includeHudSkill && queen.m_SkillKey != null) ? queen.m_SkillKey.m_VarTime : 0f,
+                    SkillFillAmount = (includeHudSkill && queen.m_SkillKey != null && queen.m_SkillKey.Img_BackGauge != null)
+                        ? queen.m_SkillKey.Img_BackGauge.fillAmount
+                        : 0f,
+                    WeaponId = queen.m_WeaponInfo != null ? queen.m_WeaponInfo.Index : -1,
+                    ClothesId = queen.m_ClothesInfo != null ? queen.m_ClothesInfo.Index : -1,
+                    AccessoryId = queen.m_AccessoryInfo != null ? queen.m_AccessoryInfo.Index : -1,
+                    WeaponOn = queen.m_WeaponOn,
+                    CurHP = queen.m_CurHP,
+                    Fatigue = Mathf.Clamp(queen.m_Fatigue, 0f, 100f)
+                };
+
+                if (queen.List_QueenAbility != null)
+                {
+                    for (int i = 0; i < queen.List_QueenAbility.Count; i++)
+                    {
+                        var info = queen.List_QueenAbility[i];
+                        if (info != null && !data.AbilityIds.Contains(info.Index))
+                        {
+                            data.AbilityIds.Add(info.Index);
+                        }
+                    }
+                }
+                if (queen.List_MyWeapon != null) data.MyWeapons.AddRange(queen.List_MyWeapon);
+                if (queen.List_MyClothes != null) data.MyClothes.AddRange(queen.List_MyClothes);
+                if (queen.List_MyAccessory != null) data.MyAccessories.AddRange(queen.List_MyAccessory);
+
+                return data;
+            }
+
+            public Player2ProgressData Clone()
+            {
+                return new Player2ProgressData
+                {
+                    Power = Power,
+                    Dex = Dex,
+                    Int = Int,
+                    PowerExp = PowerExp,
+                    DexExp = DexExp,
+                    IntExp = IntExp,
+                    AbilityPoints = AbilityPoints,
+                    GrantedProsperityLevel = GrantedProsperityLevel,
+                    AbilityIds = new List<int>(AbilityIds),
+                    IsSkillActivate = IsSkillActivate,
+                    PassiveSkillIndex = PassiveSkillIndex,
+                    ActiveSkillIndex = ActiveSkillIndex,
+                    SkillVarTime = SkillVarTime,
+                    SkillFillAmount = SkillFillAmount,
+                    WeaponId = WeaponId,
+                    ClothesId = ClothesId,
+                    AccessoryId = AccessoryId,
+                    WeaponOn = WeaponOn,
+                    MyWeapons = new List<int>(MyWeapons),
+                    MyClothes = new List<int>(MyClothes),
+                    MyAccessories = new List<int>(MyAccessories),
+                    CurHP = CurHP,
+                    Fatigue = Fatigue
+                };
+            }
+
+            private static void WriteIntList(NetDataWriter writer, List<int> list)
+            {
+                int count = Mathf.Min(list.Count, 256);
+                writer.Put(count);
+                for (int i = 0; i < count; i++) writer.Put(list[i]);
+            }
+
+            private static void ReadIntList(NetDataReader reader, List<int> dest)
+            {
+                dest.Clear();
+                if (reader.AvailableBytes < 4) return;
+                int count = Mathf.Clamp(reader.GetInt(), 0, 256);
+                for (int i = 0; i < count && reader.AvailableBytes >= 4; i++)
+                {
+                    int id = reader.GetInt();
+                    if (!dest.Contains(id)) dest.Add(id);
+                }
+            }
+
+            private static string SerializeIntList(List<int> list) => string.Join(",", list);
+
+            private static void ParseIntList(string val, List<int> dest)
+            {
+                dest.Clear();
+                if (string.IsNullOrEmpty(val)) return;
+                string[] parts = val.Split(',');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    if (int.TryParse(parts[i].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) && !dest.Contains(id))
+                    {
+                        dest.Add(id);
+                    }
+                }
+            }
+
+            public void Serialize(NetDataWriter writer)
+            {
+                writer.Put(Power);
+                writer.Put(Dex);
+                writer.Put(Int);
+                writer.Put(PowerExp);
+                writer.Put(DexExp);
+                writer.Put(IntExp);
+                writer.Put(AbilityPoints);
+                writer.Put(GrantedProsperityLevel);
+                WriteIntList(writer, AbilityIds);
+                writer.Put(IsSkillActivate);
+                writer.Put(PassiveSkillIndex);
+                writer.Put(ActiveSkillIndex);
+                writer.Put(SkillVarTime);
+                writer.Put(SkillFillAmount);
+                writer.Put(WeaponId);
+                writer.Put(ClothesId);
+                writer.Put(AccessoryId);
+                writer.Put(WeaponOn);
+                WriteIntList(writer, MyWeapons);
+                WriteIntList(writer, MyClothes);
+                WriteIntList(writer, MyAccessories);
+                writer.Put(CurHP);
+                writer.Put(Fatigue);
+            }
+
+            public static Player2ProgressData Deserialize(NetDataReader reader)
+            {
+                var data = new Player2ProgressData
+                {
+                    Power = Mathf.Max(1, reader.GetInt()),
+                    Dex = Mathf.Max(1, reader.GetInt()),
+                    Int = Mathf.Max(1, reader.GetInt()),
+                    PowerExp = Mathf.Max(0f, reader.GetFloat()),
+                    DexExp = Mathf.Max(0f, reader.GetFloat()),
+                    IntExp = Mathf.Max(0f, reader.GetFloat()),
+                    AbilityPoints = Mathf.Max(0, reader.GetInt()),
+                    GrantedProsperityLevel = Mathf.Max(1, reader.GetInt())
+                };
+
+                ReadIntList(reader, data.AbilityIds);
+
+                if (reader.AvailableBytes >= 17)
+                {
+                    data.IsSkillActivate = reader.GetBool();
+                    data.PassiveSkillIndex = reader.GetInt();
+                    data.ActiveSkillIndex = reader.GetInt();
+                    data.SkillVarTime = reader.GetFloat();
+                    data.SkillFillAmount = reader.GetFloat();
+                }
+
+                if (reader.AvailableBytes >= 13)
+                {
+                    data.WeaponId = reader.GetInt();
+                    data.ClothesId = reader.GetInt();
+                    data.AccessoryId = reader.GetInt();
+                    data.WeaponOn = reader.GetBool();
+                    ReadIntList(reader, data.MyWeapons);
+                    ReadIntList(reader, data.MyClothes);
+                    ReadIntList(reader, data.MyAccessories);
+                }
+
+                if (reader.AvailableBytes >= 8)
+                {
+                    data.CurHP = reader.GetFloat();
+                    data.Fatigue = Mathf.Clamp(reader.GetFloat(), 0f, 100f);
+                }
+
+                return data;
+            }
+
+            public string ToStorageText()
+            {
+                var sb = new StringBuilder();
+                sb.Append("Power=").AppendLine(Power.ToString(CultureInfo.InvariantCulture));
+                sb.Append("Dex=").AppendLine(Dex.ToString(CultureInfo.InvariantCulture));
+                sb.Append("Int=").AppendLine(Int.ToString(CultureInfo.InvariantCulture));
+                sb.Append("PowerExp=").AppendLine(PowerExp.ToString("R", CultureInfo.InvariantCulture));
+                sb.Append("DexExp=").AppendLine(DexExp.ToString("R", CultureInfo.InvariantCulture));
+                sb.Append("IntExp=").AppendLine(IntExp.ToString("R", CultureInfo.InvariantCulture));
+                sb.Append("AbilityPoints=").AppendLine(AbilityPoints.ToString(CultureInfo.InvariantCulture));
+                sb.Append("GrantedProsperityLevel=").AppendLine(GrantedProsperityLevel.ToString(CultureInfo.InvariantCulture));
+                sb.Append("AbilityIds=").AppendLine(SerializeIntList(AbilityIds));
+                sb.Append("IsSkillActivate=").AppendLine(IsSkillActivate ? "1" : "0");
+                sb.Append("PassiveSkillIndex=").AppendLine(PassiveSkillIndex.ToString(CultureInfo.InvariantCulture));
+                sb.Append("ActiveSkillIndex=").AppendLine(ActiveSkillIndex.ToString(CultureInfo.InvariantCulture));
+                sb.Append("SkillVarTime=").AppendLine(SkillVarTime.ToString("R", CultureInfo.InvariantCulture));
+                sb.Append("SkillFillAmount=").AppendLine(SkillFillAmount.ToString("R", CultureInfo.InvariantCulture));
+                sb.Append("WeaponId=").AppendLine(WeaponId.ToString(CultureInfo.InvariantCulture));
+                sb.Append("ClothesId=").AppendLine(ClothesId.ToString(CultureInfo.InvariantCulture));
+                sb.Append("AccessoryId=").AppendLine(AccessoryId.ToString(CultureInfo.InvariantCulture));
+                sb.Append("WeaponOn=").AppendLine(WeaponOn ? "1" : "0");
+                sb.Append("MyWeapons=").AppendLine(SerializeIntList(MyWeapons));
+                sb.Append("MyClothes=").AppendLine(SerializeIntList(MyClothes));
+                sb.Append("MyAccessories=").AppendLine(SerializeIntList(MyAccessories));
+                sb.Append("CurHP=").AppendLine(CurHP.ToString("R", CultureInfo.InvariantCulture));
+                sb.Append("Fatigue=").AppendLine(Fatigue.ToString("R", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+
+            public static Player2ProgressData? TryFromStorageText(string text)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return null;
+                var data = new Player2ProgressData();
+                bool hasAnyField = false;
+
+                string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    int eq = lines[i].IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = lines[i].Substring(0, eq).Trim();
+                    string val = lines[i].Substring(eq + 1).Trim();
+                    hasAnyField = true;
+
+                    switch (key)
+                    {
+                        case "Power": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int p)) data.Power = Mathf.Max(1, p); break;
+                        case "Dex": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d)) data.Dex = Mathf.Max(1, d); break;
+                        case "Int": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv)) data.Int = Mathf.Max(1, iv); break;
+                        case "PowerExp": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float pe)) data.PowerExp = Mathf.Max(0f, pe); break;
+                        case "DexExp": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float de)) data.DexExp = Mathf.Max(0f, de); break;
+                        case "IntExp": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float ie)) data.IntExp = Mathf.Max(0f, ie); break;
+                        case "AbilityPoints": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ap)) data.AbilityPoints = Mathf.Max(0, ap); break;
+                        case "GrantedProsperityLevel": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int gp)) data.GrantedProsperityLevel = Mathf.Max(1, gp); break;
+                        case "IsSkillActivate": data.IsSkillActivate = (val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase)); break;
+                        case "PassiveSkillIndex": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ps)) data.PassiveSkillIndex = ps; break;
+                        case "ActiveSkillIndex": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int acs)) data.ActiveSkillIndex = acs; break;
+                        case "SkillVarTime": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float sv)) data.SkillVarTime = sv; break;
+                        case "SkillFillAmount": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float sf)) data.SkillFillAmount = sf; break;
+                        case "WeaponId": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int wi)) data.WeaponId = wi; break;
+                        case "ClothesId": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ci)) data.ClothesId = ci; break;
+                        case "AccessoryId": if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ai)) data.AccessoryId = ai; break;
+                        case "WeaponOn": data.WeaponOn = (val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase)); break;
+                        case "CurHP": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float hp)) data.CurHP = hp; break;
+                        case "Fatigue": if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float ft)) data.Fatigue = Mathf.Clamp(ft, 0f, 100f); break;
+                        case "AbilityIds": ParseIntList(val, data.AbilityIds); break;
+                        case "MyWeapons": ParseIntList(val, data.MyWeapons); break;
+                        case "MyClothes": ParseIntList(val, data.MyClothes); break;
+                        case "MyAccessories": ParseIntList(val, data.MyAccessories); break;
+                    }
+                }
+
+                return hasAnyField ? data : null;
+            }
+        }
+
+        private static Player2ProgressData CreateFreshPlayer2Progress(int currentProsperityLevel)
+        {
+            int pros = Mathf.Max(1, currentProsperityLevel);
+            var fresh = new Player2ProgressData
+            {
+                Power = 3,
+                Dex = 3,
+                Int = 3,
+                AbilityPoints = Mathf.Max(0, pros - 1),
+                GrantedProsperityLevel = pros
+            };
+
+            var db = GameMgr.Instance?._DB_Mgr;
+            if (db != null)
+            {
+                if (db.List_WeaponDB != null && db.List_WeaponDB.Count > 0 && db.List_WeaponDB[0] != null)
+                {
+                    fresh.WeaponId = db.List_WeaponDB[0].Index;
+                    fresh.MyWeapons.Add(fresh.WeaponId);
+                }
+                if (db.List_ClothesDB != null && db.List_ClothesDB.Count > 0 && db.List_ClothesDB[0] != null)
+                {
+                    fresh.ClothesId = db.List_ClothesDB[0].Index;
+                    fresh.MyClothes.Add(fresh.ClothesId);
+                }
+                if (db.List_AccessoryDB != null && db.List_AccessoryDB.Count > 0 && db.List_AccessoryDB[0] != null)
+                {
+                    fresh.AccessoryId = db.List_AccessoryDB[0].Index;
+                    fresh.MyAccessories.Add(fresh.AccessoryId);
+                }
+            }
+
+            return fresh;
+        }
+
+        private void InitializePlayer2ProgressOnSetup()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+
+            if (CoopNetManager.Instance.IsHost)
+            {
+                int prosLevel = Mathf.Max(1, GameMgr.Instance?._ProsperityUI?.m_Level ?? 1);
+                Player2ProgressData progress = _hostCachedPlayer2Progress ?? LoadPlayer2ProgressFromDisk() ?? CreateFreshPlayer2Progress(prosLevel);
+
+                if (prosLevel > progress.GrantedProsperityLevel)
+                {
+                    progress.AbilityPoints += (prosLevel - progress.GrantedProsperityLevel);
+                    progress.GrantedProsperityLevel = prosLevel;
+                }
+
+                if (Player2Worker != null)
+                {
+                    ApplyProgressToQueen(Player2Worker, progress, isLocalHUD: false);
+                }
+
+                _hostCachedPlayer2Progress = progress.Clone();
+                SavePlayer2ProgressToDisk(progress);
+                SendPlayerProgressPacket(isRequest: false, progress, urgent: true);
+            }
+            else if (CoopNetManager.Instance.IsClient)
+            {
+                if (!_clientProgressReady)
+                {
+                    _localProgressDirty = false;
+                    _localProgressUrgent = false;
+                    SendPlayerProgressPacket(isRequest: true, null, urgent: false);
+                }
+            }
+        }
+
+        public void MarkLocalProgressDirty(bool urgent)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (!_clientProgressReady || LocalCharacter == null) return;
+
+            _localProgressDirty = true;
+            if (urgent) _localProgressUrgent = true;
+        }
+
+        public void GrantPlayer2ProsperityPoints(int newProsperityLevel)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (!_clientProgressReady || LocalCharacter == null) return;
+            if (newProsperityLevel <= _clientGrantedProsperityLevel) return;
+
+            int delta = newProsperityLevel - _clientGrantedProsperityLevel;
+            LocalCharacter.m_QueenAbilityPoint += delta;
+            _clientGrantedProsperityLevel = newProsperityLevel;
+            MarkLocalProgressDirty(urgent: true);
+            Plugin.Log.LogInfo($"[QueenSyncManager] Granted +{delta} perk point(s) to Player 2 at Prosperity Level {newProsperityLevel}.");
+        }
+
+        private void FlushLocalProgressIfNeeded()
+        {
+            if (!_localProgressDirty || !_clientProgressReady) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (LocalCharacter == null) return;
+
+            float interval = _localProgressUrgent ? 0f : 2.0f;
+            if (Time.unscaledTime - _lastProgressSendTime < interval) return;
+
+            _lastProgressSendTime = Time.unscaledTime;
+            bool urgent = _localProgressUrgent;
+            _localProgressDirty = false;
+            _localProgressUrgent = false;
+
+            var snapshot = Player2ProgressData.CaptureFromQueen(LocalCharacter, _clientGrantedProsperityLevel, includeHudSkill: true);
+            SendPlayerProgressPacket(isRequest: false, snapshot, urgent);
+        }
+
+        public void SaveHostPlayer2ProgressImmediate()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            int prosLevel = Mathf.Max(1, GameMgr.Instance?._ProsperityUI?.m_Level ?? 1);
+            Player2ProgressData? toSave = null;
+
+            if (Player2Worker != null && Player2Worker.gameObject != null)
+            {
+                int granted = _hostCachedPlayer2Progress != null ? Mathf.Max(_hostCachedPlayer2Progress.GrantedProsperityLevel, prosLevel) : prosLevel;
+                toSave = Player2ProgressData.CaptureFromQueen(Player2Worker, granted, includeHudSkill: false);
+                if (_hostCachedPlayer2Progress != null)
+                {
+                    toSave.IsSkillActivate = _hostCachedPlayer2Progress.IsSkillActivate;
+                    toSave.PassiveSkillIndex = _hostCachedPlayer2Progress.PassiveSkillIndex;
+                    toSave.ActiveSkillIndex = _hostCachedPlayer2Progress.ActiveSkillIndex;
+                    toSave.SkillVarTime = _hostCachedPlayer2Progress.SkillVarTime;
+                    toSave.SkillFillAmount = _hostCachedPlayer2Progress.SkillFillAmount;
+                }
+                _hostCachedPlayer2Progress = toSave.Clone();
+            }
+            else if (_hostCachedPlayer2Progress != null)
+            {
+                toSave = _hostCachedPlayer2Progress.Clone();
+            }
+
+            if (toSave != null)
+            {
+                SavePlayer2ProgressToDisk(toSave);
+                _lastHostDiskSaveTime = Time.unscaledTime;
+            }
+        }
+
+        private void SendPlayerProgressPacket(bool isRequest, Player2ProgressData? data, bool urgent)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(isRequest);
+            if (!isRequest && data != null)
+            {
+                data.Serialize(writer);
+                writer.Put(urgent);
+            }
+            CoopNetManager.Instance.SendPacket(PacketType.PlayerProgressSync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandlePlayerProgressPacket(NetDataReader reader)
+        {
+            if (reader.AvailableBytes < 1 || CoopNetManager.Instance == null) return;
+            bool isRequest = reader.GetBool();
+
+            if (CoopNetManager.Instance.IsHost)
+            {
+                int prosLevel = Mathf.Max(1, GameMgr.Instance?._ProsperityUI?.m_Level ?? 1);
+                if (isRequest)
+                {
+                    Player2ProgressData response = _hostCachedPlayer2Progress ?? LoadPlayer2ProgressFromDisk() ?? CreateFreshPlayer2Progress(prosLevel);
+                    if (prosLevel > response.GrantedProsperityLevel)
+                    {
+                        response.AbilityPoints += (prosLevel - response.GrantedProsperityLevel);
+                        response.GrantedProsperityLevel = prosLevel;
+                    }
+                    if (Player2Worker != null)
+                    {
+                        ApplyProgressToQueen(Player2Worker, response, isLocalHUD: false);
+                    }
+                    _hostCachedPlayer2Progress = response.Clone();
+                    SendPlayerProgressPacket(isRequest: false, response, urgent: true);
+                    return;
+                }
+
+                if (reader.AvailableBytes < 32) return;
+                Player2ProgressData incoming = Player2ProgressData.Deserialize(reader);
+                bool urgent = reader.AvailableBytes >= 1 && reader.GetBool();
+
+                if (Player2Worker != null)
+                {
+                    ApplyProgressToQueen(Player2Worker, incoming, isLocalHUD: false);
+                }
+                _hostCachedPlayer2Progress = incoming.Clone();
+
+                if (urgent || Time.unscaledTime - _lastHostDiskSaveTime >= 5f)
+                {
+                    SavePlayer2ProgressToDisk(incoming);
+                    _lastHostDiskSaveTime = Time.unscaledTime;
+                }
+            }
+            else if (CoopNetManager.Instance.IsClient)
+            {
+                if (isRequest || reader.AvailableBytes < 32) return;
+                Player2ProgressData authoritative = Player2ProgressData.Deserialize(reader);
+
+                if (LocalCharacter != null)
+                {
+                    ApplyProgressToQueen(LocalCharacter, authoritative, isLocalHUD: true);
+                }
+                _clientGrantedProsperityLevel = Mathf.Max(1, authoritative.GrantedProsperityLevel);
+                _clientProgressReady = true;
+                _localProgressDirty = false;
+                _localProgressUrgent = false;
+
+                Plugin.Log.LogInfo($"[QueenSyncManager] Client applied Player 2 progress: P={authoritative.Power} D={authoritative.Dex} I={authoritative.Int}, Pts={authoritative.AbilityPoints}, Perks={authoritative.AbilityIds.Count}, Skill=({authoritative.PassiveSkillIndex}/{authoritative.ActiveSkillIndex})");
+            }
+        }
+
+        private void ApplyProgressToQueen(T_Queen queen, Player2ProgressData data, bool isLocalHUD)
+        {
+            if (queen == null) return;
+
+            bool prevApplying = IsApplyingPlayer2Progress;
+            IsApplyingPlayer2Progress = true;
+            try
+            {
+                if (queen.List_QueenAbility != null)
+                {
+                    while (queen.List_QueenAbility.Count > 0)
+                    {
+                        var item = queen.List_QueenAbility[0];
+                        if (item == null)
+                        {
+                            queen.List_QueenAbility.RemoveAt(0);
+                            continue;
+                        }
+                        if (!queen.RemoveQueenAbility(item.Index))
+                        {
+                            queen.List_QueenAbility.RemoveAt(0);
+                        }
+                    }
+                }
+
+                queen.m_Power = data.Power;
+                queen.m_Dex = data.Dex;
+                queen.m_Int = data.Int;
+                queen.m_PowerExp = data.PowerExp;
+                queen.m_DexExp = data.DexExp;
+                queen.m_IntExp = data.IntExp;
+
+                var db = GameMgr.Instance?._DB_Mgr;
+                if (db != null)
+                {
+                    if (data.MyWeapons.Count > 0 || data.WeaponId >= 0)
+                    {
+                        queen.List_MyWeapon = new List<int>(data.MyWeapons);
+                        queen.m_WeaponInfo = data.WeaponId >= 0 ? db.List_WeaponDB?.Find(x => x != null && x.Index == data.WeaponId) : null;
+                        if (queen.m_WeaponInfo != null && !queen.List_MyWeapon.Contains(queen.m_WeaponInfo.Index))
+                            queen.List_MyWeapon.Add(queen.m_WeaponInfo.Index);
+                    }
+                    if (data.MyClothes.Count > 0 || data.ClothesId >= 0)
+                    {
+                        queen.List_MyClothes = new List<int>(data.MyClothes);
+                        queen.m_ClothesInfo = data.ClothesId >= 0 ? db.List_ClothesDB?.Find(x => x != null && x.Index == data.ClothesId) : null;
+                        if (queen.m_ClothesInfo != null && !queen.List_MyClothes.Contains(queen.m_ClothesInfo.Index))
+                            queen.List_MyClothes.Add(queen.m_ClothesInfo.Index);
+                    }
+                    if (data.MyAccessories.Count > 0 || data.AccessoryId >= 0)
+                    {
+                        queen.List_MyAccessory = new List<int>(data.MyAccessories);
+                        queen.m_AccessoryInfo = data.AccessoryId >= 0 ? db.List_AccessoryDB?.Find(x => x != null && x.Index == data.AccessoryId) : null;
+                        if (queen.m_AccessoryInfo != null && !queen.List_MyAccessory.Contains(queen.m_AccessoryInfo.Index))
+                            queen.List_MyAccessory.Add(queen.m_AccessoryInfo.Index);
+                    }
+                }
+
+                var abilityDb = db?.m_QueenAbilityDB?._list;
+                if (abilityDb != null)
+                {
+                    for (int i = 0; i < data.AbilityIds.Count; i++)
+                    {
+                        int id = data.AbilityIds[i];
+                        var info = abilityDb.Find(x => x != null && x.Index == id);
+                        if (info != null)
+                        {
+                            queen.AddQueenAbility(info, _alarm: false);
+                        }
+                    }
+                }
+
+                queen.m_QueenAbilityPoint = Mathf.Max(0, data.AbilityPoints);
+                queen.PDI_Calculate();
+                queen.m_Fatigue = Mathf.Clamp(data.Fatigue, 0f, 100f);
+
+                float maxHp = queen.GetMaxHP();
+                queen.m_CurHP = data.CurHP > 0f ? Mathf.Clamp(data.CurHP, 1f, maxHp) : maxHp;
+                queen.m_UnitHP?.UpdateHp(maxHp > 0f ? queen.m_CurHP / maxHp : 1f);
+
+                if (isLocalHUD)
+                {
+                    queen.m_WeaponOn = data.WeaponOn;
+                    if (queen.m_WeaponInfo != null && queen.m_WeaponOn)
+                    {
+                        queen.WeaponUpdate(Helpers.StringToEnum<WeaponName>(queen.m_WeaponInfo.Name), ShieldName.None);
+                    }
+                    queen.m_HotKey_Weapon?.WeaponSet(queen.m_WeaponOn);
+                    queen.m_HotKey_Weapon?.Refresh();
+
+                    if (data.IsSkillActivate && data.PassiveSkillIndex >= 0 && data.ActiveSkillIndex >= 0)
+                    {
+                        queen.SkillEquip(data.PassiveSkillIndex, data.ActiveSkillIndex, _init: false);
+                        if (queen.m_SkillKey != null)
+                        {
+                            queen.m_SkillKey.m_VarTime = data.SkillVarTime;
+                            if (queen.m_SkillKey.Img_BackGauge != null)
+                            {
+                                queen.m_SkillKey.Img_BackGauge.fillAmount = data.SkillFillAmount;
+                            }
+                        }
+                        queen.QueenSkillEnableCheck();
+                    }
+                    else
+                    {
+                        queen.SkillEquip(-1, -1, _init: true);
+                        if (queen.m_SkillKey != null)
+                        {
+                            queen.m_SkillKey.SkillLock();
+                        }
+                    }
+                }
+                else
+                {
+                    // Never call SkillEquip or HotKeySlot on Host's Player2Worker because its HUD refs point to Host's HUD
+                    if (data.IsSkillActivate && data.PassiveSkillIndex >= 0 && db != null)
+                    {
+                        queen.m_PassiveSkill = db.FindAbilityInfo(data.PassiveSkillIndex);
+                        queen.IsSkillActivate = queen.m_PassiveSkill != null;
+                    }
+                    else
+                    {
+                        queen.m_PassiveSkill = null;
+                        queen.IsSkillActivate = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[QueenSyncManager] Error applying Player 2 progress: {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingPlayer2Progress = prevApplying;
+            }
+        }
+
+        private static string GetWorldProgressFilePath()
+        {
+            string seed = string.Empty;
+            string kingdom = string.Empty;
+            string fileName = string.Empty;
+
+            try
+            {
+                if (PlayDataMgr.Instance != null)
+                {
+                    seed = PlayDataMgr.Instance.StartSettingsData.Seed ?? string.Empty;
+                    kingdom = PlayDataMgr.Instance.StartSettingsData.KingdomName ?? string.Empty;
+                    fileName = PlayDataMgr.Instance.m_GameData?.FileName ?? string.Empty;
+                }
+            }
+            catch { }
+
+            string rawKey = !string.IsNullOrEmpty(seed) ? $"{seed}|{kingdom}" : (!string.IsNullOrEmpty(fileName) ? fileName : "DefaultWorld");
+            string hashHex;
+            using (var sha = SHA256.Create())
+            {
+                byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(rawKey));
+                var hexSb = new StringBuilder(16);
+                for (int i = 0; i < 8; i++)
+                {
+                    hexSb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+                hashHex = hexSb.ToString();
+            }
+
+            string prefixSource = !string.IsNullOrEmpty(kingdom) ? kingdom : fileName;
+            var safePrefix = new StringBuilder();
+            if (!string.IsNullOrEmpty(prefixSource))
+            {
+                for (int i = 0; i < prefixSource.Length && safePrefix.Length < 20; i++)
+                {
+                    char c = prefixSource[i];
+                    if (char.IsLetterOrDigit(c) || c == '_' || c == '-')
+                        safePrefix.Append(c);
+                }
+            }
+            if (safePrefix.Length == 0) safePrefix.Append("World");
+
+            string dir = Path.Combine(Application.persistentDataPath, "CoopPlayer2");
+            return Path.Combine(dir, $"p2_{safePrefix}_{hashHex}.txt");
+        }
+
+        private static Player2ProgressData? LoadPlayer2ProgressFromDisk()
+        {
+            try
+            {
+                string path = GetWorldProgressFilePath();
+                if (!File.Exists(path)) return null;
+
+                string text = File.ReadAllText(path, Encoding.UTF8);
+                var data = Player2ProgressData.TryFromStorageText(text);
+                if (data != null)
+                {
+                    Plugin.Log.LogInfo($"[QueenSyncManager] Loaded Player 2 per-world progress from '{path}' (P={data.Power}, D={data.Dex}, I={data.Int}, Perks={data.AbilityIds.Count}, Pts={data.AbilityPoints}).");
+                }
+                return data;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[QueenSyncManager] Failed loading Player 2 progress from disk: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static void SavePlayer2ProgressToDisk(Player2ProgressData data)
+        {
+            if (data == null) return;
+            try
+            {
+                string path = GetWorldProgressFilePath();
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, data.ToStorageText(), new UTF8Encoding(false));
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+                File.Move(tmp, path);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[QueenSyncManager] Failed saving Player 2 progress to disk: {ex.Message}");
+            }
+        }
+
+        #endregion
     }
 }

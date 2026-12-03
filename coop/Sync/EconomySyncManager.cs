@@ -103,10 +103,15 @@ namespace RatopiaCoop.Sync
                     {
                         if (prosUI.m_Level != prosLevel)
                         {
+                            int prevLevel = prosUI.m_Level;
                             prosUI.m_Level = prosLevel;
                             prosUI.m_CurPros = GameMgr.Instance._DB_Mgr.List_ProsperityDB?.Find(x => x.Level == prosLevel);
                             Traverse.Create(prosUI).Method("TxtUpdate").GetValue();
                             GameMgr.Instance._EcoMgr?.m_CitizenUI?.CitizenTxtUpdate();
+                            if (prosLevel > prevLevel)
+                            {
+                                QueenSyncManager.Instance?.GrantPlayer2ProsperityPoints(prosLevel);
+                            }
                         }
                         prosUI.m_Value = prosValue;
                         Traverse.Create(prosUI).Method("GaugeUpdate").GetValue();
