@@ -21,6 +21,17 @@ namespace RatopiaUnitBrain.Data
         public bool IsTileTarget;
         public Vector2 WorkTargetPos;
         public bool IsInBuilding;
+        public byte DiseaseLevel;
+        public byte Cleanliness;
+
+        public static byte GetDiseaseLevel(GameUnit unit)
+        {
+            if (unit == null || unit.m_Buff == null) return 0;
+            if (unit.m_Buff.IsExist(C_Buff.Disease_Lv3)) return 3;
+            if (unit.m_Buff.IsExist(C_Buff.Disease_Lv2)) return 2;
+            if (unit.m_Buff.IsExist(C_Buff.Disease_Lv1)) return 1;
+            return 0;
+        }
 
         public static UnitBrainSnapshot FromUnit(GameUnit unit)
         {
@@ -43,7 +54,9 @@ namespace RatopiaUnitBrain.Data
                 WorkProgress = 0f,
                 IsTileTarget = false,
                 WorkTargetPos = Vector2.zero,
-                IsInBuilding = false
+                IsInBuilding = false,
+                DiseaseLevel = GetDiseaseLevel(unit),
+                Cleanliness = unit is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100
             };
 
             if (unit.m_Spine != null && unit.m_Spine.skeleton != null)

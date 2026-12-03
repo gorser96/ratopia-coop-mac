@@ -13,6 +13,8 @@ namespace RatopiaUnitBrain.Puppeteer
         private static BrainPuppeteer? _instance;
         public static BrainPuppeteer Instance => _instance ??= new BrainPuppeteer();
 
+        public static bool IsApplyingRemoteDisease { get; private set; }
+
         private class PuppetMotionState
         {
             public readonly List<Vector2> Waypoints = new List<Vector2>(16);
@@ -476,10 +478,56 @@ namespace RatopiaUnitBrain.Puppeteer
                 {
                     StopPuppetWorkGauge(unit);
                 }
+
+                // Authoritative disease stage & cleanliness reconciliation
+                if (unit is T_Citizen citizen && snapshot.CharState != CharState.Death)
+                {
+                    ApplyDiseaseAndCleanliness(citizen, snapshot.DiseaseLevel, snapshot.Cleanliness);
+                }
             }
             catch (Exception ex)
             {
                 UnitBrainPlugin.Log?.LogWarning($"[BrainPuppeteer] ApplyStateSnapshot error: {ex.Message}");
+            }
+        }
+
+        private static void ApplyDiseaseAndCleanliness(T_Citizen citizen, byte diseaseLevel, byte cleanliness)
+        {
+            if (citizen == null) return;
+
+            citizen.m_Cleanliness = cleanliness;
+            byte currentLv = UnitBrainSnapshot.GetDiseaseLevel(citizen);
+            bool effectActive = citizen.m_DiseaseEffect != null &&
+                                citizen.m_DiseaseEffect.Obj != null &&
+                                citizen.m_DiseaseEffect.Obj.activeSelf;
+
+            if (diseaseLevel == currentLv && (diseaseLevel > 0 || !effectActive))
+                return;
+
+            try
+            {
+                IsApplyingRemoteDisease = true;
+                if (diseaseLevel == 0)
+                {
+                    citizen.KillDisease();
+                }
+                else
+                {
+                    if (currentLv != 0)
+                    {
+                        citizen.KillDisease();
+                    }
+                    citizen.m_Buff?.BuffKill(C_Buff.DiseaseX);
+                    citizen.SetDiseaseLv1(diseaseLevel);
+                }
+            }
+            catch (Exception ex)
+            {
+                UnitBrainPlugin.Log?.LogWarning($"[BrainPuppeteer] ApplyDiseaseAndCleanliness error on {citizen.name}: {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingRemoteDisease = false;
             }
         }
 

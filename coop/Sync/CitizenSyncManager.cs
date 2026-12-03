@@ -452,6 +452,9 @@ namespace RatopiaCoop.Sync
                     {
                         writer.Put((short)0);
                     }
+
+                    writer.Put(UnitBrainSnapshot.GetDiseaseLevel(u));
+                    writer.Put(u is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100);
                 }
 
                 CoopNetManager.Instance.SendPacket(PacketType.CitizenSync, writer, DeliveryMethod.ReliableOrdered);
@@ -665,6 +668,8 @@ namespace RatopiaCoop.Sync
                     : Vector2.zero;
                 bool inBuilding = reader.GetBool();
                 EnemyType enemyType = (EnemyType)reader.GetShort();
+                byte diseaseLevel = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
+                byte cleanliness = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)100;
 
                 NetworkUnitId unitId = new NetworkUnitId(kind, id);
                 _unitLastSeen[unitId.Packed] = now;
@@ -690,7 +695,9 @@ namespace RatopiaCoop.Sync
                         WorkProgress = workProgress,
                         IsTileTarget = isTileTarget,
                         WorkTargetPos = workTargetPos,
-                        IsInBuilding = inBuilding
+                        IsInBuilding = inBuilding,
+                        DiseaseLevel = diseaseLevel,
+                        Cleanliness = cleanliness
                     };
                     BrainPuppeteer.Instance.ApplyStateSnapshot(unit, snapshot);
                 }

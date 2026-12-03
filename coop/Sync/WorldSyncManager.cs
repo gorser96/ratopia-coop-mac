@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -19,6 +20,7 @@ namespace RatopiaCoop.Sync
         public bool IsApplyingRemoteBuildingWork { get; private set; }
         public bool IsApplyingRemotePlantBP { get; private set; }
         public bool IsApplyingCitizenAssignment { get; private set; }
+        public bool IsApplyingRemoteContaminants { get; private set; }
         public GameUnit? OverrideConstructingWorkUnit { get; private set; }
         public float OverrideConstructingWorkValue { get; private set; }
 
@@ -30,10 +32,82 @@ namespace RatopiaCoop.Sync
         private float _lastWorldObjectScan;
         private float _worldObjectBatchInterval = 5.0f;
         private float _lastWorldObjectBatch;
-        private readonly System.Collections.Generic.Dictionary<Vector2Int, byte> _cachedPlantLevels = new System.Collections.Generic.Dictionary<Vector2Int, byte>();
+        private readonly Dictionary<Vector2Int, byte> _cachedPlantLevels = new Dictionary<Vector2Int, byte>();
         private ushort _worldObjBatchSeq;
         private ushort _activeClientWorldObjBatchSeq;
-        private readonly System.Collections.Generic.HashSet<Vector2Int> _pendingWorldObjPositions = new System.Collections.Generic.HashSet<Vector2Int>();
+        private readonly HashSet<Vector2Int> _pendingWorldObjPositions = new HashSet<Vector2Int>();
+
+        // Floor contaminants (disease vectors)
+        private const float ContaminantsBatchInterval = 4.0f;
+        private const float ContaminantsDirtyThrottle = 0.4f;
+        private float _lastContaminantsSync;
+        private bool _contaminantsDirty;
+
+        // Hybrid building sync: delta every 4s (0 bytes when idle) + full batch every 18s
+        private const float BuildingDeltaInterval = 4.0f;
+        private const float BuildingFullBatchInterval = 18.0f;
+        private float _lastBuildingDelta;
+        private float _lastBuildingFullBatch;
+        private ushort _buildingBatchSeq;
+        private ushort _activeClientBuildingBatchSeq;
+        private readonly Dictionary<int, BuildingStateSignature> _cachedBuildingStates = new Dictionary<int, BuildingStateSignature>();
+        private readonly List<Building> _buildingScanBuffer = new List<Building>(256);
+        private readonly List<Building> _buildingChangedBuffer = new List<Building>(32);
+        private readonly HashSet<Building> _seenClientBuildingsInBatch = new HashSet<Building>();
+
+        private struct BuildingStateSignature : IEquatable<BuildingStateSignature>
+        {
+            public BuildingName Name;
+            public float PosX;
+            public float PosY;
+            public float CurHP;
+            public float MaxHP;
+            public byte BuildState;
+            public bool Activation;
+            public bool CustomActivation;
+            public short ProductIndex;
+            public short RecipeNum;
+            public short MilitaryIndex;
+            public short ProductType;
+            public byte Variation;
+
+            public static BuildingStateSignature FromBuilding(Building b)
+            {
+                return new BuildingStateSignature
+                {
+                    Name = b.m_Info != null ? b.m_Info.Name : default,
+                    PosX = b.Pos_Tile.x,
+                    PosY = b.Pos_Tile.y,
+                    CurHP = Mathf.Round(b.m_CurHP * 100f) * 0.01f,
+                    MaxHP = b.m_MaxHP,
+                    BuildState = (byte)b.m_BuildState,
+                    Activation = b.m_Activation,
+                    CustomActivation = b.m_CustomActivation,
+                    ProductIndex = (short)b.m_ProductIndex,
+                    RecipeNum = (short)b.m_RecipeNum,
+                    MilitaryIndex = (short)b.m_MilitaryIndex,
+                    ProductType = (short)b.m_ProductType,
+                    Variation = (byte)Mathf.Clamp(b.m_VariationNum, 0, 255)
+                };
+            }
+
+            public bool Equals(BuildingStateSignature other)
+            {
+                return Name == other.Name &&
+                       Mathf.Abs(PosX - other.PosX) < 0.01f &&
+                       Mathf.Abs(PosY - other.PosY) < 0.01f &&
+                       Mathf.Abs(CurHP - other.CurHP) < 0.05f &&
+                       Mathf.Abs(MaxHP - other.MaxHP) < 0.05f &&
+                       BuildState == other.BuildState &&
+                       Activation == other.Activation &&
+                       CustomActivation == other.CustomActivation &&
+                       ProductIndex == other.ProductIndex &&
+                       RecipeNum == other.RecipeNum &&
+                       MilitaryIndex == other.MilitaryIndex &&
+                       ProductType == other.ProductType &&
+                       Variation == other.Variation;
+            }
+        }
 
         private void Awake()
         {
@@ -53,7 +127,18 @@ namespace RatopiaCoop.Sync
             if (CoopNetManager.Instance != null)
             {
                 CoopNetManager.Instance.OnPacketReceivedEvent += HandlePacket;
+                CoopNetManager.Instance.OnDisconnectedEvent += HandleDisconnected;
             }
+        }
+
+        private void HandleDisconnected()
+        {
+            _cachedBuildingStates.Clear();
+            _seenClientBuildingsInBatch.Clear();
+            _cachedPlantLevels.Clear();
+            _pendingWorldObjPositions.Clear();
+            _contaminantsDirty = false;
+            _activeClientBuildingBatchSeq = 0;
         }
 
         private void Update()
@@ -68,6 +153,8 @@ namespace RatopiaCoop.Sync
                 }
 
                 UpdateWorldObjects();
+                UpdateContaminants();
+                UpdateBuildingsSync();
             }
         }
 
@@ -630,6 +717,47 @@ namespace RatopiaCoop.Sync
                 {
                     if (SaveTransferManager.IsWorldLoading || reader.AvailableBytes < 10) break;
                     HandleCitizenAssignmentPacket(reader);
+                    break;
+                }
+                case PacketType.RequestCleanContaminant:
+                {
+                    if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 8)
+                    {
+                        HandleClientCleanContaminant(reader.GetFloat(), reader.GetFloat());
+                    }
+                    break;
+                }
+                case PacketType.ContaminantsSync:
+                {
+                    if (!CoopNetManager.Instance.IsClient || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 2)
+                    {
+                        HandleContaminantsSync(reader);
+                    }
+                    break;
+                }
+                case PacketType.RequestBuildingAction:
+                {
+                    if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 17)
+                    {
+                        byte op = reader.GetByte();
+                        float x = reader.GetFloat();
+                        float y = reader.GetFloat();
+                        int arg1 = reader.GetInt();
+                        int arg2 = reader.GetInt();
+                        HandleClientBuildingAction(op, x, y, arg1, arg2);
+                    }
+                    break;
+                }
+                case PacketType.BuildingBatchSync:
+                {
+                    if (!CoopNetManager.Instance.IsClient || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 7)
+                    {
+                        HandleBuildingBatchSync(reader);
+                    }
                     break;
                 }
             }
@@ -1580,100 +1708,606 @@ namespace RatopiaCoop.Sync
             try
             {
                 IsApplyingRemoteBuildingWork = true;
-                if (maxHp > 0f) bld.m_MaxHP = maxHp;
-                float effectiveMax = bld.m_MaxHP > 0f ? bld.m_MaxHP : maxHp;
-                float clampedHp = Mathf.Clamp(curHp, 0f, effectiveMax);
+                ApplyBuildingHealthCore(bld, curHp, maxHp, hostState, showGaugeOnDamage: true);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[WorldSyncManager] Error applying remote building health at ({posX:F1}, {posY:F1}): {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingRemoteBuildingWork = false;
+            }
+        }
 
-                if (hostState == BuildState.NeedRepair || clampedHp <= 0f)
+        private void ApplyBuildingHealthCore(Building bld, float curHp, float maxHp, BuildState hostState, bool showGaugeOnDamage)
+        {
+            float prevHp = bld.m_CurHP;
+            if (maxHp > 0f) bld.m_MaxHP = maxHp;
+            float effectiveMax = bld.m_MaxHP > 0f ? bld.m_MaxHP : maxHp;
+            float clampedHp = Mathf.Clamp(curHp, 0f, effectiveMax);
+
+            if (hostState == BuildState.NeedRepair || clampedHp <= 0f)
+            {
+                if (bld.m_BuildState != BuildState.NeedRepair)
                 {
-                    if (bld.m_BuildState != BuildState.NeedRepair)
-                    {
-                        bld.SetNeedRepair(_mark_check: true);
-                    }
-                    else
-                    {
-                        bld.m_CurHP = 0f;
-                    }
-                    if (bld.m_DemolitionFire != null)
-                    {
-                        bld.m_DemolitionFire.DemolitionFireSet(_act: true);
-                    }
-                }
-                else if (clampedHp >= effectiveMax)
-                {
-                    bool wasBrokenOrDamaged = bld.m_BuildState == BuildState.NeedRepair || bld.m_CurHP < effectiveMax;
-                    bld.m_CurHP = effectiveMax;
-                    bld.Hp_Update();
-
-                    if (wasBrokenOrDamaged)
-                    {
-                        if (bld.m_BuildState == BuildState.NeedRepair)
-                        {
-                            bld.m_BuildState = BuildState.NeedGround;
-                        }
-                        bld.AlarmOff();
-                        if (bld.m_Gauge != null)
-                        {
-                            bld.m_Gauge.gameObject.SetActive(false);
-                        }
-                        if (bld.m_DemolitionFire != null)
-                        {
-                            bld.m_DemolitionFire.DemolitionFireSet(_act: false);
-                        }
-                        bld.ActivateCheck(_check: true);
-                    }
-
-                    var sysMgr = GameMgr.Instance?._SysMgr;
-                    if (sysMgr?.List_RepairMark != null)
-                    {
-                        for (int i = sysMgr.List_RepairMark.Count - 1; i >= 0; i--)
-                        {
-                            var wm = sysMgr.List_RepairMark[i];
-                            if (wm != null && wm.m_Building == bld)
-                            {
-                                wm.WorkMarkDestroy(_IsFinish: true);
-                            }
-                        }
-                    }
-
-                    if (bld.m_BuildInfoUI != null)
-                    {
-                        bld.m_BuildInfoUI.InfoUpdate();
-                    }
-
-                    var localQueen = QueenSyncManager.Instance?.LocalCharacter;
-                    if (localQueen != null && localQueen.m_CharState == CharState.Building &&
-                        localQueen.m_CheckBox != null && localQueen.m_CheckBox.m_Building == bld)
-                    {
-                        localQueen.SetCharState(CharState.None);
-                        localQueen.SetAniState(AniState.Idle, _loop: true, _now: true);
-                        localQueen.m_CheckBox.HotKeyUpdate();
-                    }
+                    bld.SetNeedRepair(_mark_check: true);
                 }
                 else
                 {
-                    bool wasBroken = bld.m_BuildState == BuildState.NeedRepair;
-                    bld.m_CurHP = clampedHp;
-                    bld.Hp_Update();
+                    bld.m_CurHP = 0f;
+                }
+                if (bld.m_DemolitionFire != null)
+                {
+                    bld.m_DemolitionFire.DemolitionFireSet(_act: true);
+                }
+                return;
+            }
 
-                    if (bld.m_Gauge != null && bld.m_Info != null && bld.m_Gauge.m_Gauge != null)
+            if (clampedHp >= effectiveMax)
+            {
+                bool wasBrokenOrDamaged = bld.m_BuildState == BuildState.NeedRepair || bld.m_CurHP < effectiveMax;
+                bld.m_CurHP = effectiveMax;
+                bld.Hp_Update();
+
+                if (wasBrokenOrDamaged)
+                {
+                    if (bld.m_BuildState == BuildState.NeedRepair)
                     {
-                        bld.m_Gauge.m_Gauge.size = new Vector2(clampedHp / effectiveMax * bld.m_Info.Width, bld.m_Gauge.m_Gauge.size.y);
-                        if (!wasBroken && clampedHp < effectiveMax)
+                        bld.m_BuildState = BuildState.NeedGround;
+                    }
+                    bld.AlarmOff();
+                    if (bld.m_Gauge != null)
+                    {
+                        bld.m_Gauge.gameObject.SetActive(false);
+                    }
+                    if (bld.m_DemolitionFire != null)
+                    {
+                        bld.m_DemolitionFire.DemolitionFireSet(_act: false);
+                    }
+                    bld.ActivateCheck(_check: true);
+                }
+
+                var sysMgr = GameMgr.Instance?._SysMgr;
+                if (sysMgr?.List_RepairMark != null)
+                {
+                    for (int i = sysMgr.List_RepairMark.Count - 1; i >= 0; i--)
+                    {
+                        var wm = sysMgr.List_RepairMark[i];
+                        if (wm != null && wm.m_Building == bld)
                         {
-                            bld.m_Gauge.GaugeActvie();
+                            wm.WorkMarkDestroy(_IsFinish: true);
+                        }
+                    }
+                }
+
+                if (bld.m_BuildInfoUI != null)
+                {
+                    bld.m_BuildInfoUI.InfoUpdate();
+                }
+
+                var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+                if (localQueen != null && localQueen.m_CharState == CharState.Building &&
+                    localQueen.m_CheckBox != null && localQueen.m_CheckBox.m_Building == bld)
+                {
+                    localQueen.SetCharState(CharState.None);
+                    localQueen.SetAniState(AniState.Idle, _loop: true, _now: true);
+                    localQueen.m_CheckBox.HotKeyUpdate();
+                }
+            }
+            else
+            {
+                bool wasBroken = bld.m_BuildState == BuildState.NeedRepair;
+                bld.m_CurHP = clampedHp;
+                bld.Hp_Update();
+
+                if (bld.m_Gauge != null && bld.m_Info != null && bld.m_Gauge.m_Gauge != null)
+                {
+                    bld.m_Gauge.m_Gauge.size = new Vector2(clampedHp / effectiveMax * bld.m_Info.Width, bld.m_Gauge.m_Gauge.size.y);
+                    if (showGaugeOnDamage && !wasBroken && clampedHp < effectiveMax && Mathf.Abs(prevHp - clampedHp) > 0.05f)
+                    {
+                        bld.m_Gauge.GaugeActvie();
+                    }
+                }
+
+                if (bld.m_BuildInfoUI != null)
+                {
+                    bld.m_BuildInfoUI.InfoUpdate();
+                }
+            }
+        }
+
+        public void MarkContaminantsDirty()
+        {
+            _contaminantsDirty = true;
+        }
+
+        public void SendRequestCleanContaminant(Vector2 pos)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(pos.x);
+            writer.Put(pos.y);
+            CoopNetManager.Instance.SendPacket(PacketType.RequestCleanContaminant, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleClientCleanContaminant(float x, float y)
+        {
+            var list = GameMgr.Instance?._PoolMgr?.List_Contaminants;
+            if (list == null) return;
+
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                var c = list[i];
+                if (c == null || c.Tf == null || c.m_Num <= 0) continue;
+
+                float dx = c.Tf.position.x - x;
+                float dy = c.Tf.position.y - y;
+                if (dx * dx + dy * dy <= 1.2f)
+                {
+                    c.m_Num -= 2;
+                    if (c.m_Num <= 0)
+                    {
+                        c.DestroyObj();
+                    }
+                    _contaminantsDirty = true;
+                    break;
+                }
+            }
+        }
+
+        private void UpdateContaminants()
+        {
+            if (SaveTransferManager.IsWorldLoading) return;
+            var list = GameMgr.Instance?._PoolMgr?.List_Contaminants;
+            if (list == null) return;
+
+            float elapsed = Time.time - _lastContaminantsSync;
+            bool shouldSend = elapsed >= ContaminantsBatchInterval || (_contaminantsDirty && elapsed >= ContaminantsDirtyThrottle);
+            if (!shouldSend) return;
+
+            _lastContaminantsSync = Time.time;
+            _contaminantsDirty = false;
+
+            NetDataWriter writer = new NetDataWriter();
+            short count = (short)Mathf.Min(list.Count, 200);
+            writer.Put(count);
+            for (int i = 0; i < count; i++)
+            {
+                var c = list[i];
+                if (c != null && c.Tf != null)
+                {
+                    writer.Put(c.Tf.position.x);
+                    writer.Put(c.Tf.position.y);
+                    writer.Put((short)Mathf.Max(0, c.m_Num));
+                }
+                else
+                {
+                    writer.Put(0f);
+                    writer.Put(0f);
+                    writer.Put((short)0);
+                }
+            }
+            CoopNetManager.Instance.SendPacket(PacketType.ContaminantsSync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleContaminantsSync(NetDataReader reader)
+        {
+            var poolMgr = GameMgr.Instance?._PoolMgr;
+            if (poolMgr == null || poolMgr.List_Contaminants == null || poolMgr.Pool_Contaminants == null) return;
+
+            short count = reader.GetShort();
+            var hostList = new List<(Vector2 pos, int num)>(count);
+            for (int i = 0; i < count && reader.AvailableBytes >= 10; i++)
+            {
+                float x = reader.GetFloat();
+                float y = reader.GetFloat();
+                int num = reader.GetShort();
+                if (num > 0)
+                {
+                    hostList.Add((new Vector2(x, y), num));
+                }
+            }
+
+            try
+            {
+                IsApplyingRemoteContaminants = true;
+                var localList = poolMgr.List_Contaminants;
+                var matched = new HashSet<Contaminants>();
+
+                for (int h = 0; h < hostList.Count; h++)
+                {
+                    var entry = hostList[h];
+                    Contaminants? found = null;
+                    for (int l = 0; l < localList.Count; l++)
+                    {
+                        var c = localList[l];
+                        if (c == null || c.Tf == null || matched.Contains(c)) continue;
+                        if (Vector2.SqrMagnitude((Vector2)c.Tf.position - entry.pos) <= 0.16f)
+                        {
+                            found = c;
+                            break;
                         }
                     }
 
-                    if (bld.m_BuildInfoUI != null)
+                    if (found != null)
                     {
-                        bld.m_BuildInfoUI.InfoUpdate();
+                        found.m_Num = entry.num;
+                        matched.Add(found);
+                    }
+                    else
+                    {
+                        poolMgr.MakeContaminants(entry.pos, entry.num, -1);
+                        for (int l = localList.Count - 1; l >= 0; l--)
+                        {
+                            var spawned = localList[l];
+                            if (spawned != null && !matched.Contains(spawned))
+                            {
+                                matched.Add(spawned);
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                for (int l = localList.Count - 1; l >= 0; l--)
+                {
+                    var c = localList[l];
+                    if (c == null || !matched.Contains(c))
+                    {
+                        c?.DestroyObj();
                     }
                 }
             }
             catch (Exception ex)
             {
-                Plugin.Log.LogWarning($"[WorldSyncManager] Error applying remote building health at ({posX:F1}, {posY:F1}): {ex.Message}");
+                Plugin.Log.LogWarning($"[WorldSyncManager] HandleContaminantsSync error: {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingRemoteContaminants = false;
+            }
+        }
+
+        public void SendRequestBuildingAction(byte op, float posX, float posY, int arg1, int arg2)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(op);
+            writer.Put(posX);
+            writer.Put(posY);
+            writer.Put(arg1);
+            writer.Put(arg2);
+            CoopNetManager.Instance.SendPacket(PacketType.RequestBuildingAction, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleClientBuildingAction(byte op, float posX, float posY, int arg1, int arg2)
+        {
+            var bld = FindBuildingAt(posX, posY);
+            if (bld == null || bld.m_Demolition) return;
+
+            if (op == 0)
+            {
+                bool desired = arg1 != 0;
+                if (bld.m_Activation != desired)
+                {
+                    bld.m_Activation = desired;
+                    if (!desired)
+                    {
+                        bld.BuildingStopAni();
+                        if (bld.m_Master != null && bld.m_Master.List_State.Contains(CitizenState.Working))
+                        {
+                            bld.m_Master.BehaviorStop();
+                            bld.m_Master.SetZ_Order(back: false);
+                        }
+                    }
+                    bld.AlarmInit();
+                    if (bld.m_BuildState == BuildState.Basic && bld.m_BuildAlarm != null && bld.m_BuildAlarm.m_State == BuildState.Basic)
+                    {
+                        bld.m_BuildAlarm.AlarmSet(BuildState.Basic);
+                    }
+                }
+                SendSingleBuildingState(bld);
+            }
+            else if (op == 1 && bld.m_BuildInfoUI != null)
+            {
+                bld.m_BuildInfoUI.ProductSelect(arg1, arg2);
+                SendSingleBuildingState(bld);
+            }
+        }
+
+        private static bool IsProtectedBuildInfo(BuildInfo info)
+        {
+            if (info == null) return true;
+            var ab = info.Ability;
+            if (ab == BuildAbility.Dungeon || ab == BuildAbility.Dungeon2 || ab == BuildAbility.DungeonTotem)
+                return true;
+            var nm = info.Name;
+            return nm == BuildingName.CitizenCave || nm == BuildingName.HomePortal || nm == BuildingName.EnemyNexus || nm == BuildingName.HellAnvil;
+        }
+
+        private static bool IsProtectedWorldBuilding(Building b)
+        {
+            if (b == null || b.m_Info == null) return true;
+            if (b.IsEnemyBuilding) return true;
+            return IsProtectedBuildInfo(b.m_Info);
+        }
+
+        private void CollectAllBuildings(List<Building> dest)
+        {
+            dest.Clear();
+            var bMgr = GameMgr.Instance?._BuildingMgr;
+            if (bMgr == null) return;
+
+            void Append(System.Collections.IList? list)
+            {
+                if (list == null) return;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i] is Building b && b != null && !b.m_Demolition && b.m_Info != null)
+                    {
+                        dest.Add(b);
+                    }
+                }
+            }
+
+            Append(bMgr.List_Building);
+            Append(bMgr.List_HeavyWire);
+            Append(bMgr.List_Wallpaper);
+        }
+
+        public void SendSingleBuildingState(Building bld)
+        {
+            if (bld == null || bld.m_Demolition || bld.m_Info == null) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            _cachedBuildingStates[bld.GetInstanceID()] = BuildingStateSignature.FromBuilding(bld);
+            _buildingChangedBuffer.Clear();
+            _buildingChangedBuffer.Add(bld);
+            SendBuildingBatchList(_buildingChangedBuffer, isFullBatch: false);
+        }
+
+        private void UpdateBuildingsSync()
+        {
+            if (SaveTransferManager.IsWorldLoading || GameMgr.Instance?._BuildingMgr == null) return;
+
+            if (Time.time - _lastBuildingFullBatch >= BuildingFullBatchInterval)
+            {
+                _lastBuildingFullBatch = Time.time;
+                _lastBuildingDelta = Time.time;
+
+                CollectAllBuildings(_buildingScanBuffer);
+                _cachedBuildingStates.Clear();
+                for (int i = 0; i < _buildingScanBuffer.Count; i++)
+                {
+                    var b = _buildingScanBuffer[i];
+                    _cachedBuildingStates[b.GetInstanceID()] = BuildingStateSignature.FromBuilding(b);
+                }
+
+                SendBuildingBatchList(_buildingScanBuffer, isFullBatch: true);
+                return;
+            }
+
+            if (Time.time - _lastBuildingDelta >= BuildingDeltaInterval)
+            {
+                _lastBuildingDelta = Time.time;
+                CollectAllBuildings(_buildingScanBuffer);
+                _buildingChangedBuffer.Clear();
+
+                for (int i = 0; i < _buildingScanBuffer.Count; i++)
+                {
+                    var b = _buildingScanBuffer[i];
+                    int key = b.GetInstanceID();
+                    var sig = BuildingStateSignature.FromBuilding(b);
+                    if (!_cachedBuildingStates.TryGetValue(key, out var prev) || !prev.Equals(sig))
+                    {
+                        _cachedBuildingStates[key] = sig;
+                        _buildingChangedBuffer.Add(b);
+                    }
+                }
+
+                if (_buildingChangedBuffer.Count > 0)
+                {
+                    SendBuildingBatchList(_buildingChangedBuffer, isFullBatch: false);
+                }
+            }
+        }
+
+        private void SendBuildingBatchList(List<Building> list, bool isFullBatch)
+        {
+            _buildingBatchSeq++;
+            int total = list.Count;
+
+            if (total == 0)
+            {
+                NetDataWriter emptyWriter = new NetDataWriter();
+                emptyWriter.Put(_buildingBatchSeq);
+                emptyWriter.Put(isFullBatch);
+                emptyWriter.Put(true);
+                emptyWriter.Put(true);
+                emptyWriter.Put((short)0);
+                CoopNetManager.Instance.SendPacket(PacketType.BuildingBatchSync, emptyWriter, DeliveryMethod.ReliableOrdered);
+                return;
+            }
+
+            const int chunkLimit = 60;
+            for (int offset = 0; offset < total; offset += chunkLimit)
+            {
+                int chunkCount = Mathf.Min(chunkLimit, total - offset);
+                bool isFirst = offset == 0;
+                bool isLast = offset + chunkCount >= total;
+
+                NetDataWriter writer = new NetDataWriter();
+                writer.Put(_buildingBatchSeq);
+                writer.Put(isFullBatch);
+                writer.Put(isFirst);
+                writer.Put(isLast);
+                writer.Put((short)chunkCount);
+
+                for (int i = 0; i < chunkCount; i++)
+                {
+                    var sig = BuildingStateSignature.FromBuilding(list[offset + i]);
+                    writer.Put((short)sig.Name);
+                    writer.Put(sig.PosX);
+                    writer.Put(sig.PosY);
+                    writer.Put(sig.CurHP);
+                    writer.Put(sig.MaxHP);
+                    writer.Put(sig.BuildState);
+                    writer.Put(sig.Activation);
+                    writer.Put(sig.CustomActivation);
+                    writer.Put(sig.ProductIndex);
+                    writer.Put(sig.RecipeNum);
+                    writer.Put(sig.MilitaryIndex);
+                    writer.Put(sig.ProductType);
+                    writer.Put(sig.Variation);
+                }
+
+                CoopNetManager.Instance.SendPacket(PacketType.BuildingBatchSync, writer, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
+        private void HandleBuildingBatchSync(NetDataReader reader)
+        {
+            ushort seq = reader.GetUShort();
+            bool isFullBatch = reader.GetBool();
+            bool isFirst = reader.GetBool();
+            bool isLast = reader.GetBool();
+            short count = reader.GetShort();
+
+            if (isFullBatch && isFirst)
+            {
+                _activeClientBuildingBatchSeq = seq;
+                _seenClientBuildingsInBatch.Clear();
+            }
+
+            try
+            {
+                IsApplyingRemoteBuildingWork = true;
+
+                for (int i = 0; i < count && reader.AvailableBytes >= 30; i++)
+                {
+                    BuildingName name = (BuildingName)reader.GetShort();
+                    float posX = reader.GetFloat();
+                    float posY = reader.GetFloat();
+                    float curHp = reader.GetFloat();
+                    float maxHp = reader.GetFloat();
+                    BuildState hostState = (BuildState)reader.GetByte();
+                    bool activation = reader.GetBool();
+                    bool customActivation = reader.GetBool();
+                    short productIndex = reader.GetShort();
+                    short recipeNum = reader.GetShort();
+                    short militaryIndex = reader.GetShort();
+                    short productType = reader.GetShort();
+                    byte variation = reader.GetByte();
+
+                    Building? bld = FindBuildingByNameAndPos(name.ToString(), posX, posY);
+                    if (bld == null && GameMgr.Instance?._BuildingMgr != null)
+                    {
+                        var info = GameMgr.Instance._DB_Mgr?.GetBuildInfo(name);
+                        if (info != null && !IsProtectedBuildInfo(info))
+                        {
+                            try
+                            {
+                                BuildingPatches.SetSyncingBuildSet(true);
+                                GameMgr.Instance._BuildingMgr.BuildSet(name, new Vector2(posX, posY), variation);
+                            }
+                            finally
+                            {
+                                BuildingPatches.SetSyncingBuildSet(false);
+                            }
+                            bld = FindBuildingByNameAndPos(name.ToString(), posX, posY);
+                        }
+                    }
+
+                    if (bld == null || bld.m_Demolition) continue;
+
+                    if (isFullBatch && _activeClientBuildingBatchSeq == seq)
+                    {
+                        _seenClientBuildingsInBatch.Add(bld);
+                    }
+
+                    ApplyBuildingHealthCore(bld, curHp, maxHp, hostState, showGaugeOnDamage: false);
+
+                    if (bld.m_Activation != activation || bld.m_CustomActivation != customActivation)
+                    {
+                        bld.m_Activation = activation;
+                        bld.m_CustomActivation = customActivation;
+                        if (!activation)
+                        {
+                            bld.BuildingStopAni();
+                            if (bld.m_Master != null && bld.m_Master.List_State.Contains(CitizenState.Working))
+                            {
+                                bld.m_Master.BehaviorStop();
+                                bld.m_Master.SetZ_Order(back: false);
+                            }
+                        }
+                        bld.AlarmInit();
+                        if (bld.m_BuildState == BuildState.Basic && bld.m_BuildAlarm != null && bld.m_BuildAlarm.m_State == BuildState.Basic)
+                        {
+                            bld.m_BuildAlarm.AlarmSet(BuildState.Basic);
+                        }
+                    }
+
+                    if (hostState != BuildState.NeedRepair && bld.m_BuildState != hostState)
+                    {
+                        bld.m_BuildState = hostState;
+                        bld.AlarmSet(hostState);
+                    }
+
+                    if (bld.m_BuildInfoUI != null)
+                    {
+                        bool recipeDiffers = bld.m_ProductIndex != productIndex ||
+                                             bld.m_RecipeNum != recipeNum ||
+                                             bld.m_MilitaryIndex != militaryIndex ||
+                                             (short)bld.m_ProductType != productType;
+
+                        if (recipeDiffers)
+                        {
+                            if (bld.m_Info != null && bld.m_Info.Ability != BuildAbility.Atelier)
+                            {
+                                int selectIdx = bld.m_Info.Ability == BuildAbility.Barrack ? militaryIndex : productIndex;
+                                bld.m_BuildInfoUI.ProductSelect(selectIdx, recipeNum);
+                            }
+                            bld.m_ProductIndex = productIndex;
+                            bld.m_RecipeNum = recipeNum;
+                            bld.m_MilitaryIndex = militaryIndex;
+                            bld.m_ProductType = (TileType)productType;
+                            bld.m_BuildInfoUI.InfoUpdate();
+                        }
+                    }
+                }
+
+                if (isFullBatch && isLast && _activeClientBuildingBatchSeq == seq)
+                {
+                    CollectAllBuildings(_buildingScanBuffer);
+                    for (int i = 0; i < _buildingScanBuffer.Count; i++)
+                    {
+                        var localBld = _buildingScanBuffer[i];
+                        if (localBld == null || localBld.m_Demolition || IsProtectedWorldBuilding(localBld)) continue;
+                        if (!_seenClientBuildingsInBatch.Contains(localBld))
+                        {
+                            try
+                            {
+                                BuildingPatches.SetSyncingDemolition(true);
+                                localBld.BuildingDemolition(_return_mat: false);
+                            }
+                            finally
+                            {
+                                BuildingPatches.SetSyncingDemolition(false);
+                            }
+                        }
+                    }
+                    _seenClientBuildingsInBatch.Clear();
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[WorldSyncManager] HandleBuildingBatchSync error: {ex.Message}");
             }
             finally
             {

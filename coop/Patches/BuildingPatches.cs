@@ -529,6 +529,63 @@ namespace RatopiaCoop.Patches
             return false;
         }
 
+        [HarmonyPatch(typeof(BuildingControlUI), "OnActivationEvent", typeof(Slot_BC_UI))]
+        [HarmonyPrefix]
+        public static bool BuildingControlUI_OnActivationEvent_Prefix(BuildingControlUI __instance)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
+
+            if (CoopNetManager.Instance.IsClient)
+            {
+                Building bld = __instance.m_Building;
+                int desiredActivation = bld.m_Activation ? 0 : 1;
+                WorldSyncManager.Instance?.SendRequestBuildingAction(0, bld.Pos_Tile.x, bld.Pos_Tile.y, desiredActivation, 0);
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(BuildingControlUI), "OnActivationEvent", typeof(Slot_BC_UI))]
+        [HarmonyPostfix]
+        public static void BuildingControlUI_OnActivationEvent_Postfix(BuildingControlUI __instance)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+
+            WorldSyncManager.Instance?.SendSingleBuildingState(__instance.m_Building);
+        }
+
+        [HarmonyPatch(typeof(MasonryInfo), nameof(MasonryInfo.ProductSelect), typeof(int), typeof(int))]
+        [HarmonyPrefix]
+        public static bool MasonryInfo_ProductSelect_Prefix(MasonryInfo __instance, int index, int _abcNum)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading || PlayDataMgr.Instance?.IsLoadGame == true) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
+
+            if (CoopNetManager.Instance.IsClient)
+            {
+                Building bld = __instance.m_Building;
+                WorldSyncManager.Instance?.SendRequestBuildingAction(1, bld.Pos_Tile.x, bld.Pos_Tile.y, index, _abcNum);
+                // Let Host authoritatively apply recipe selection & echo state back to Client
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(MasonryInfo), nameof(MasonryInfo.ProductSelect), typeof(int), typeof(int))]
+        [HarmonyPostfix]
+        public static void MasonryInfo_ProductSelect_Postfix(MasonryInfo __instance)
+        {
+            if (__instance == null || __instance.m_Building == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+
+            WorldSyncManager.Instance?.SendSingleBuildingState(__instance.m_Building);
+        }
+
         public static void SetSyncingBuildSet(bool value)
         {
             _isSyncingBuildSet = value;
