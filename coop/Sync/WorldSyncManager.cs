@@ -1985,6 +1985,20 @@ namespace RatopiaCoop.Sync
             CoopNetManager.Instance.SendPacket(PacketType.RequestBuildingAction, writer, DeliveryMethod.ReliableOrdered);
         }
 
+        private static int ClampBuildingProductIndex(Building bld, int idx)
+        {
+            if (bld?.m_Info?.List_Effect3 == null || bld.m_Info.List_Effect3.Count == 0)
+                return Mathf.Max(0, idx);
+
+            if (bld.m_Info.Ability == BuildAbility.Masonry ||
+                bld.m_Info.Ability == BuildAbility.LumberCamp ||
+                bld.m_Info.Ability == BuildAbility.HunterHut)
+            {
+                return Mathf.Clamp(idx, 0, bld.m_Info.List_Effect3.Count - 1);
+            }
+            return idx;
+        }
+
         private void HandleClientBuildingAction(byte op, float posX, float posY, int arg1, int arg2)
         {
             var bld = FindBuildingAt(posX, posY);
@@ -2015,7 +2029,13 @@ namespace RatopiaCoop.Sync
             }
             else if (op == 1 && bld.m_BuildInfoUI != null)
             {
-                bld.m_BuildInfoUI.ProductSelect(arg1, arg2);
+                int safeArg1 = ClampBuildingProductIndex(bld, arg1);
+                int safeArg2 = Mathf.Max(0, arg2);
+                bld.m_BuildInfoUI.ProductSelect(safeArg1, safeArg2);
+                if (bld.m_BuildInfoUI is MasonryInfo masonryInfo)
+                {
+                    BuildingPatches.SanitizeMasonryState(masonryInfo);
+                }
                 SendSingleBuildingState(bld);
             }
         }
@@ -2270,13 +2290,30 @@ namespace RatopiaCoop.Sync
                         {
                             if (bld.m_Info != null && bld.m_Info.Ability != BuildAbility.Atelier)
                             {
-                                int selectIdx = bld.m_Info.Ability == BuildAbility.Barrack ? militaryIndex : productIndex;
-                                bld.m_BuildInfoUI.ProductSelect(selectIdx, recipeNum);
+                                int selectIdx = bld.m_Info.Ability == BuildAbility.Barrack
+                                    ? militaryIndex
+                                    : ClampBuildingProductIndex(bld, productIndex);
+                                int safeRecipe = Mathf.Max(0, recipeNum);
+                                bld.m_BuildInfoUI.ProductSelect(selectIdx, safeRecipe);
                             }
-                            bld.m_ProductIndex = productIndex;
-                            bld.m_RecipeNum = recipeNum;
+
+                            if (bld.m_Info?.Ability == BuildAbility.Masonry)
+                            {
+                                bld.m_ProductIndex = ClampBuildingProductIndex(bld, productIndex);
+                                bld.m_RecipeNum = Mathf.Max(0, recipeNum);
+                            }
+                            else
+                            {
+                                bld.m_ProductIndex = productIndex;
+                                bld.m_RecipeNum = recipeNum;
+                            }
                             bld.m_MilitaryIndex = militaryIndex;
                             bld.m_ProductType = (TileType)productType;
+                            if (bld.m_BuildInfoUI is MasonryInfo masonryInfo)
+                            {
+                                masonryInfo.m_RecipeNum = bld.m_RecipeNum;
+                                BuildingPatches.SanitizeMasonryState(masonryInfo);
+                            }
                             bld.m_BuildInfoUI.InfoUpdate();
                         }
                     }

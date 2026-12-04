@@ -151,11 +151,29 @@ namespace RatopiaCoop.Patches
         [HarmonyPrefix]
         public static void TileObject_ObjectGathered_Prefix(TileObject __instance, GameUnit _unit)
         {
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
-            if (ItemSyncManager.IsApplyingRemoteItem || SaveTransferManager.IsWorldLoading) return;
-            if (_isInGatherFromBuilding || _isInStorageWithdrawUi) return;
-            if (__instance == null || __instance.m_Info == null || __instance.gameObject == null || !__instance.gameObject.activeInHierarchy) return;
-            if (__instance.m_Info.m_Type == TileType.A_Citizen || __instance.m_Info.m_Type == TileType.GBot) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            if (ItemSyncManager.IsApplyingRemoteItem || CitizenSyncManager.IsApplyingRemoteCarry || SaveTransferManager.IsWorldLoading) return;
+            if (__instance == null || __instance.m_Info == null) return;
+
+            if (__instance.m_Info.m_Type == TileType.A_Citizen || __instance.m_Info.m_Type == TileType.GBot)
+            {
+                if (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter && __instance.m_GatherUnitIndex != 0)
+                {
+                    Vector2 pos = _unit.Tf != null ? (Vector2)_unit.Tf.position : Vector2.zero;
+                    if (CoopNetManager.Instance.IsClient)
+                    {
+                        CitizenSyncManager.Instance?.SendRequestCitizenCarry(0, __instance.m_GatherUnitIndex, pos);
+                    }
+                    else if (CoopNetManager.Instance.IsHost)
+                    {
+                        CitizenSyncManager.Instance?.SendCitizenCarrySync(0, _unit.m_ID, __instance.m_GatherUnitIndex, pos);
+                    }
+                }
+                return;
+            }
+
+            if (!CoopNetManager.Instance.IsClient || _isInGatherFromBuilding || _isInStorageWithdrawUi) return;
+            if (__instance.gameObject == null || !__instance.gameObject.activeInHierarchy) return;
 
             if (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter)
             {
@@ -203,11 +221,27 @@ namespace RatopiaCoop.Patches
         [HarmonyPrefix]
         public static void GameUnit_Drop_GatheringList_Prefix(GameUnit __instance)
         {
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
-            if (ItemSyncManager.IsApplyingRemoteItem || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            if (ItemSyncManager.IsApplyingRemoteItem || CitizenSyncManager.IsApplyingRemoteCarry || SaveTransferManager.IsWorldLoading) return;
 
             if (__instance is T_Queen queen && queen == QueenSyncManager.Instance?.LocalCharacter && queen.List_Gathering != null && queen.List_Gathering.Count > 0)
             {
+                if (queen.m_GatherUnitIndex != 0 &&
+                    (queen.List_Gathering[0].m_Type == TileType.A_Citizen || queen.List_Gathering[0].m_Type == TileType.GBot))
+                {
+                    Vector2 dropPos = queen.Tf != null ? (Vector2)queen.Tf.position : Vector2.zero;
+                    if (CoopNetManager.Instance.IsClient)
+                    {
+                        CitizenSyncManager.Instance?.SendRequestCitizenCarry(1, queen.m_GatherUnitIndex, dropPos);
+                    }
+                    else if (CoopNetManager.Instance.IsHost)
+                    {
+                        CitizenSyncManager.Instance?.SendCitizenCarrySync(1, queen.m_ID, queen.m_GatherUnitIndex, dropPos);
+                    }
+                    return;
+                }
+
+                if (!CoopNetManager.Instance.IsClient) return;
                 Dictionary<TileType, int> grouped = CountGatheringByType(queen.List_Gathering);
                 foreach (var kv in grouped)
                 {

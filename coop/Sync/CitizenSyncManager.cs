@@ -16,15 +16,21 @@ namespace RatopiaCoop.Sync
     {
         public static CitizenSyncManager Instance { get; private set; } = null!;
 
+        public const byte DELTA_FORMAT_VERSION = 2;
+
         public static bool IsApplyingRemoteSpawn { get; private set; }
+        public static bool IsApplyingRemoteCarry { get; private set; }
 
         private readonly float _syncInterval = 0.08f; // ~12.5 Hz high-frequency snapshot stream
         private float _lastSyncTime;
 
         private readonly List<GameUnit> _validUnits = new List<GameUnit>(256);
         private readonly List<AnimalBody> _validAnimals = new List<AnimalBody>(64);
+        private readonly List<T_Citizen> _pendingIdentityBatch = new List<T_Citizen>(32);
         private readonly Dictionary<long, float> _unitLastSeen = new Dictionary<long, float>();
+        private readonly Dictionary<int, string> _sentCitizenIdentities = new Dictionary<int, string>();
         private readonly HashSet<int> _receivedAnimalIds = new HashSet<int>();
+        private bool _loggedFormatMismatch;
 
         private void Awake()
         {
@@ -103,6 +109,8 @@ namespace RatopiaCoop.Sync
 
         private void OnNetworkConnected()
         {
+            _sentCitizenIdentities.Clear();
+            _loggedFormatMismatch = false;
             if (CoopNetManager.Instance.IsClient)
             {
                 MarkExistingUnitsAsPuppets();
@@ -112,6 +120,8 @@ namespace RatopiaCoop.Sync
         private void OnNetworkDisconnected()
         {
             _unitLastSeen.Clear();
+            _sentCitizenIdentities.Clear();
+            _loggedFormatMismatch = false;
             UnitRegistry.Instance.ResetToAutonomous();
         }
 
@@ -123,6 +133,7 @@ namespace RatopiaCoop.Sync
             var unitMgr = GameMgr.Instance._T_UnitMgr;
 
             RegisterAndMarkList(unitMgr.List_Citizen);
+            RegisterAndMarkList(unitMgr.List_DeathCitizen);
             RegisterAndMarkList(unitMgr.List_AllEnemy);
             RegisterAndMarkList(unitMgr.List_GBot);
             RegisterAndMarkList(unitMgr.List_Alliance);
@@ -368,6 +379,7 @@ namespace RatopiaCoop.Sync
         private void BroadcastDeltaHeartbeat()
         {
             _validUnits.Clear();
+            _pendingIdentityBatch.Clear();
             var allUnits = UnitRegistry.Instance.GetAllUnits();
             for (int i = 0; i < allUnits.Count; i++)
             {
@@ -375,7 +387,22 @@ namespace RatopiaCoop.Sync
                 if (u != null && u.gameObject != null && u.gameObject.activeInHierarchy && u.m_ID != 777 && u.m_ID != 778)
                 {
                     _validUnits.Add(u);
+                    if (u is T_Citizen cit)
+                    {
+                        string keyName = cit.m_UnitName ?? string.Empty;
+                        if (!_sentCitizenIdentities.TryGetValue(cit.m_ID, out string sentName) || sentName != keyName)
+                        {
+                            _sentCitizenIdentities[cit.m_ID] = keyName;
+                            _pendingIdentityBatch.Add(cit);
+                        }
+                    }
                 }
+            }
+
+            if (_pendingIdentityBatch.Count > 0)
+            {
+                SendCitizenIdentityBatch(_pendingIdentityBatch);
+                _pendingIdentityBatch.Clear();
             }
 
             int total = _validUnits.Count;
@@ -387,6 +414,7 @@ namespace RatopiaCoop.Sync
             {
                 int chunkCount = Mathf.Min(batchSize, total - offset);
                 NetDataWriter writer = new NetDataWriter();
+                writer.Put(DELTA_FORMAT_VERSION);
                 writer.Put((short)chunkCount);
 
                 for (int i = 0; i < chunkCount; i++)
@@ -453,6 +481,7 @@ namespace RatopiaCoop.Sync
                         writer.Put((short)0);
                     }
 
+                    writer.Put(UnitBrainSnapshot.GetStateFlags(u));
                     writer.Put(UnitBrainSnapshot.GetDiseaseLevel(u));
                     writer.Put(u is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100);
                 }
@@ -545,6 +574,24 @@ namespace RatopiaCoop.Sync
 
                 case PacketType.AnimalSync:
                     HandleClientAnimalSync(reader);
+                    break;
+
+                case PacketType.UnitIdentitySync:
+                    HandleClientUnitIdentitySync(reader);
+                    break;
+
+                case PacketType.UnitDeathEvent:
+                    HandleClientUnitDeathEvent(reader);
+                    break;
+
+                case PacketType.RequestCitizenCarry:
+                    if (CoopNetManager.Instance.IsHost)
+                        HandleHostRequestCitizenCarry(reader);
+                    break;
+
+                case PacketType.CitizenCarrySync:
+                    if (CoopNetManager.Instance.IsClient)
+                        HandleClientCitizenCarrySync(reader);
                     break;
             }
         }
@@ -645,6 +692,18 @@ namespace RatopiaCoop.Sync
 
         private void HandleClientDeltaHeartbeat(NetDataReader reader)
         {
+            if (reader.AvailableBytes < 3) return;
+            byte formatVer = reader.GetByte();
+            if (formatVer != DELTA_FORMAT_VERSION)
+            {
+                if (!_loggedFormatMismatch)
+                {
+                    _loggedFormatMismatch = true;
+                    Plugin.Log.LogWarning($"[CitizenSyncManager] Ignored CitizenSync packet with unsupported format version {formatVer} (expected {DELTA_FORMAT_VERSION}). Check mod versions on Host and Client.");
+                }
+                return;
+            }
+
             short count = reader.GetShort();
             float now = Time.time;
 
@@ -668,8 +727,9 @@ namespace RatopiaCoop.Sync
                     : Vector2.zero;
                 bool inBuilding = reader.GetBool();
                 EnemyType enemyType = (EnemyType)reader.GetShort();
-                byte diseaseLevel = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
-                byte cleanliness = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)100;
+                byte stateFlags = reader.GetByte();
+                byte diseaseLevel = reader.GetByte();
+                byte cleanliness = reader.GetByte();
 
                 NetworkUnitId unitId = new NetworkUnitId(kind, id);
                 _unitLastSeen[unitId.Packed] = now;
@@ -677,6 +737,14 @@ namespace RatopiaCoop.Sync
                 GameUnit unit = GetOrSpawnPuppetUnit(unitId, new Vector2(x, y), enemyType);
                 if (unit != null)
                 {
+                    CharState resolvedCharState = (curHp <= 0 || (stateFlags & UnitBrainSnapshot.StateFlagDead) != 0)
+                        ? CharState.Death
+                        : ((stateFlags & UnitBrainSnapshot.StateFlagRebellion) != 0
+                            ? CharState.Rebellion
+                            : ((stateFlags & UnitBrainSnapshot.StateFlagRebellionSign) != 0
+                                ? CharState.RebellionSign
+                                : ((stateFlags & UnitBrainSnapshot.StateFlagInjury) != 0 ? CharState.Injury : unit.m_CharState)));
+
                     UnitBrainSnapshot snapshot = new UnitBrainSnapshot
                     {
                         UnitId = unitId,
@@ -686,7 +754,7 @@ namespace RatopiaCoop.Sync
                         FacingRight = facingRight,
                         CurHP = curHp,
                         MaxHP = unit.m_MaxHP,
-                        CharState = curHp <= 0 ? CharState.Death : unit.m_CharState,
+                        CharState = resolvedCharState,
                         AniState = unit.m_AniState,
                         CurrentAnimName = animName,
                         CarriedItem = carriedItem,
@@ -697,7 +765,8 @@ namespace RatopiaCoop.Sync
                         WorkTargetPos = workTargetPos,
                         IsInBuilding = inBuilding,
                         DiseaseLevel = diseaseLevel,
-                        Cleanliness = cleanliness
+                        Cleanliness = cleanliness,
+                        StateFlags = stateFlags
                     };
                     BrainPuppeteer.Instance.ApplyStateSnapshot(unit, snapshot);
                 }
@@ -875,6 +944,424 @@ namespace RatopiaCoop.Sync
             }
 
             return null!;
+        }
+
+        // =========================================================================
+        // CITIZEN IDENTITY, DEATH EVENTS & CORPSE CARRY / BURIAL SYNC
+        // =========================================================================
+
+        public void SendCitizenIdentity(T_Citizen citizen)
+        {
+            if (citizen == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (citizen.m_ID == 777 || citizen.m_ID == 778) return;
+
+            _sentCitizenIdentities[citizen.m_ID] = citizen.m_UnitName ?? string.Empty;
+            _pendingIdentityBatch.Clear();
+            _pendingIdentityBatch.Add(citizen);
+            SendCitizenIdentityBatch(_pendingIdentityBatch);
+            _pendingIdentityBatch.Clear();
+        }
+
+        private void SendCitizenIdentityBatch(List<T_Citizen> citizens)
+        {
+            if (citizens == null || citizens.Count == 0) return;
+
+            const int batchSize = 12;
+            for (int offset = 0; offset < citizens.Count; offset += batchSize)
+            {
+                int count = Mathf.Min(batchSize, citizens.Count - offset);
+                NetDataWriter writer = new NetDataWriter();
+                writer.Put((short)count);
+
+                for (int i = 0; i < count; i++)
+                {
+                    var c = citizens[offset + i];
+                    writer.Put(c.m_ID);
+                    writer.Put((byte)c.m_Gender);
+                    writer.Put((byte)c.m_Grade);
+                    writer.Put(c.m_UnitName ?? string.Empty);
+
+                    var skinDic = c.m_SkinInfo?.SkinDic;
+                    int skinCount = skinDic != null ? Mathf.Min(skinDic.Count, 32) : 0;
+                    writer.Put((byte)skinCount);
+                    if (skinDic != null && skinCount > 0)
+                    {
+                        int written = 0;
+                        foreach (var kv in skinDic)
+                        {
+                            if (written >= skinCount) break;
+                            writer.Put(kv.Key ?? string.Empty);
+                            writer.Put(kv.Value ?? string.Empty);
+                            written++;
+                        }
+                    }
+                }
+
+                CoopNetManager.Instance.SendPacket(PacketType.UnitIdentitySync, writer, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
+        private void HandleClientUnitIdentitySync(NetDataReader reader)
+        {
+            if (CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) return;
+            if (reader.AvailableBytes < 2) return;
+
+            short count = reader.GetShort();
+            var unitMgr = GameMgr.Instance?._T_UnitMgr;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (reader.AvailableBytes < 8) break;
+                int id = reader.GetInt();
+                Gender gender = (Gender)reader.GetByte();
+                CitizenGrade grade = (CitizenGrade)reader.GetByte();
+                string unitName = reader.GetString();
+                byte skinCount = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)0;
+
+                var skinEntries = skinCount > 0 ? new List<KeyValuePair<string, string>>(skinCount) : null;
+                for (int s = 0; s < skinCount; s++)
+                {
+                    if (reader.AvailableBytes < 2) break;
+                    string k = reader.GetString();
+                    string v = reader.GetString();
+                    skinEntries?.Add(new KeyValuePair<string, string>(k, v));
+                }
+
+                T_Citizen? citizen = null;
+                if (UnitRegistry.Instance.TryGetUnit(new NetworkUnitId(NetworkUnitKind.Citizen, id), out var regUnit) && regUnit is T_Citizen regCit)
+                {
+                    citizen = regCit;
+                }
+                else if (unitMgr != null)
+                {
+                    citizen = unitMgr.FindCitizen(id) ?? unitMgr.FindDeathCitizen(id);
+                }
+
+                if (citizen == null) continue;
+
+                try
+                {
+                    bool appearanceChanged = citizen.m_Gender != gender || citizen.m_Grade != grade;
+                    citizen.m_Gender = gender;
+                    citizen.m_Grade = grade;
+                    citizen.m_UnitName = unitName;
+
+                    if (skinEntries != null && skinEntries.Count > 0 && citizen.m_SkinInfo != null && citizen.m_SkinInfo.SkinDic != null)
+                    {
+                        bool skinDiff = citizen.m_SkinInfo.SkinDic.Count != skinEntries.Count;
+                        if (!skinDiff)
+                        {
+                            for (int s = 0; s < skinEntries.Count; s++)
+                            {
+                                var kv = skinEntries[s];
+                                if (!citizen.m_SkinInfo.SkinDic.TryGetValue(kv.Key, out var curVal) || curVal != kv.Value)
+                                {
+                                    skinDiff = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (skinDiff || appearanceChanged)
+                        {
+                            citizen.m_SkinInfo.m_Gender = gender;
+                            citizen.m_SkinInfo.SkinDic.Clear();
+                            for (int s = 0; s < skinEntries.Count; s++)
+                            {
+                                var kv = skinEntries[s];
+                                citizen.m_SkinInfo.SkinDic[kv.Key] = kv.Value;
+                            }
+                            if (citizen.m_SkinInfo.m_Skin != null && citizen.m_SkinInfo.m_SkeletonData != null)
+                            {
+                                citizen.m_SkinInfo.SkinSet(citizen.m_SkinInfo.m_Skin, citizen.m_SkinInfo.m_SkeletonData);
+                                citizen.m_SkinInfo.UpdateCombinedSkin();
+                            }
+                        }
+                    }
+
+                    citizen.NameUpdate();
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[CitizenSyncManager] HandleClientUnitIdentitySync warning for id={id}: {ex.Message}");
+                }
+            }
+        }
+
+        public void SendUnitDeathEvent(T_Citizen citizen, int deathKey)
+        {
+            if (citizen == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (citizen.m_ID == 777 || citizen.m_ID == 778) return;
+
+            Vector3 pos = citizen.Tf != null ? citizen.Tf.position : citizen.transform.position;
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(citizen.m_ID);
+            writer.Put(deathKey);
+            writer.Put(pos.x);
+            writer.Put(pos.y);
+            CoopNetManager.Instance.SendPacket(PacketType.UnitDeathEvent, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleClientUnitDeathEvent(NetDataReader reader)
+        {
+            if (CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) return;
+            if (reader.AvailableBytes < 16) return;
+
+            int id = reader.GetInt();
+            int deathKey = reader.GetInt();
+            float x = reader.GetFloat();
+            float y = reader.GetFloat();
+
+            var unitMgr = GameMgr.Instance?._T_UnitMgr;
+            T_Citizen? citizen = null;
+            if (UnitRegistry.Instance.TryGetUnit(new NetworkUnitId(NetworkUnitKind.Citizen, id), out var u) && u is T_Citizen cit)
+            {
+                citizen = cit;
+            }
+            else if (unitMgr != null)
+            {
+                citizen = unitMgr.FindCitizen(id) ?? unitMgr.FindDeathCitizen(id);
+            }
+
+            if (citizen == null) return;
+
+            try
+            {
+                BrainPuppeteer.Instance.ShutdownAutonomousCoroutines(citizen);
+                BrainPuppeteer.Instance.StopPuppetWorkGauge(citizen);
+                if (citizen.Tf != null)
+                {
+                    citizen.Tf.position = new Vector3(x, y, citizen.Tf.position.z);
+                    citizen.NodeUpdate();
+                }
+
+                if (citizen.m_CharState != CharState.Death)
+                {
+                    BrainPuppeteer.IsApplyingRemoteDeath = true;
+                    try
+                    {
+                        citizen.DeathCheck(deathKey);
+                    }
+                    finally
+                    {
+                        BrainPuppeteer.IsApplyingRemoteDeath = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[CitizenSyncManager] HandleClientUnitDeathEvent error for id={id}: {ex.Message}");
+            }
+        }
+
+        public void SendRequestCitizenCarry(byte op, int unitId, Vector2 pos)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (SaveTransferManager.IsWorldLoading || unitId == 0) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(op);
+            writer.Put(unitId);
+            writer.Put(pos.x);
+            writer.Put(pos.y);
+            CoopNetManager.Instance.SendPacket(PacketType.RequestCitizenCarry, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        public void SendCitizenCarrySync(byte op, int queenId, int unitId, Vector2 pos)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (SaveTransferManager.IsWorldLoading || unitId == 0) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(op);
+            writer.Put(queenId);
+            writer.Put(unitId);
+            writer.Put(pos.x);
+            writer.Put(pos.y);
+            CoopNetManager.Instance.SendPacket(PacketType.CitizenCarrySync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleHostRequestCitizenCarry(NetDataReader reader)
+        {
+            if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) return;
+            if (reader.AvailableBytes < 13) return;
+
+            byte op = reader.GetByte();
+            int unitId = reader.GetInt();
+            Vector2 pos = new Vector2(reader.GetFloat(), reader.GetFloat());
+
+            var unitMgr = GameMgr.Instance?._T_UnitMgr;
+            var worker = QueenSyncManager.Instance?.Player2Worker;
+            if (unitMgr == null || worker == null) return;
+
+            try
+            {
+                IsApplyingRemoteCarry = true;
+                if (op == 0) // Pickup
+                {
+                    GameUnit? target = (GameUnit?)unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindCitizen(unitId) ?? unitMgr.FindGBot(unitId);
+                    if (target == null || target.gameObject == null || !target.gameObject.activeInHierarchy) return;
+
+                    TileType type = target is GBot ? TileType.GBot : TileType.A_Citizen;
+                    var toObj = GameMgr.Instance?._PoolMgr?.Pool_TileObject?.GetNextObj(_act: false);
+                    var to = toObj != null ? toObj.GetComponent<TileObject>() : null;
+                    if (to != null)
+                    {
+                        to.ObjectInit(type, TObjState.Basic, new Vector3(0f, 0f, unitId));
+                        to.ObjectGathered(worker, pick_ani: true);
+                    }
+                    worker.m_GatherUnitIndex = unitId;
+                    worker.SetCharState(CharState.Carrying);
+                    target.m_Unit = worker;
+                    target.gameObject.SetActive(false);
+                    if (target is T_Citizen tCit)
+                    {
+                        TileObject.SetSticker(worker, tCit);
+                    }
+                    SendCitizenCarrySync(0, 778, unitId, pos);
+                }
+                else if (op == 1) // Drop to ground
+                {
+                    if (worker.Tf != null)
+                    {
+                        worker.Tf.position = new Vector3(pos.x, pos.y, worker.Tf.position.z);
+                    }
+                    if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
+                    {
+                        worker.DropAction();
+                    }
+                    else
+                    {
+                        T_Citizen? dropped = unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindCitizen(unitId);
+                        if (dropped != null)
+                        {
+                            if (dropped.Tf != null) dropped.Tf.position = new Vector3(pos.x, pos.y, dropped.Tf.position.z);
+                            dropped.NodeUpdate();
+                            dropped.m_Unit = null;
+                            dropped.gameObject.SetActive(true);
+                        }
+                        worker.m_GatherUnitIndex = 0;
+                        if (worker.m_CharState == CharState.Carrying) worker.SetCharState(CharState.None);
+                    }
+                    SendCitizenCarrySync(1, 778, unitId, pos);
+                }
+                else if (op == 2) // Bury in GraveStone
+                {
+                    var bMgr = GameMgr.Instance?._BuildingMgr;
+                    if (bMgr?.List_Building == null) return;
+                    Building_GraveStone? grave = null;
+                    float bestDist = 1.5f;
+                    for (int i = 0; i < bMgr.List_Building.Count; i++)
+                    {
+                        if (bMgr.List_Building[i] is Building_GraveStone gs)
+                        {
+                            float d = Vector2.Distance(gs.Pos_Tile, pos);
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                grave = gs;
+                            }
+                        }
+                    }
+
+                    if (grave != null && grave.IsFunctionOK() && unitMgr.FindDeathCitizen(unitId) != null)
+                    {
+                        if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
+                        {
+                            worker.DropAction();
+                        }
+                        grave.Add_DeathCitizen(unitId);
+                        grave.Building_Update3();
+                        SendCitizenCarrySync(2, 778, unitId, grave.Pos_Tile);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[CitizenSyncManager] HandleHostRequestCitizenCarry error (op={op}, unitId={unitId}): {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingRemoteCarry = false;
+            }
+        }
+
+        private void HandleClientCitizenCarrySync(NetDataReader reader)
+        {
+            if (CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) return;
+            if (reader.AvailableBytes < 17) return;
+
+            byte op = reader.GetByte();
+            int queenId = reader.GetInt();
+            int unitId = reader.GetInt();
+            Vector2 pos = new Vector2(reader.GetFloat(), reader.GetFloat());
+
+            var unitMgr = GameMgr.Instance?._T_UnitMgr;
+            if (unitMgr == null) return;
+
+            T_Queen? carrier = queenId == 778
+                ? QueenSyncManager.Instance?.LocalCharacter
+                : QueenSyncManager.Instance?.RemoteCharacter;
+
+            try
+            {
+                IsApplyingRemoteCarry = true;
+                if (op == 0)
+                {
+                    GameUnit? target = (GameUnit?)unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindCitizen(unitId) ?? unitMgr.FindGBot(unitId);
+                    if (target != null && target.gameObject != null && target.gameObject.activeSelf)
+                    {
+                        target.m_Unit = carrier;
+                        target.gameObject.SetActive(false);
+                    }
+                    if (carrier != null && target is T_Citizen tCit)
+                    {
+                        TileObject.SetSticker(carrier, tCit);
+                    }
+                }
+                else if (op == 1)
+                {
+                    GameUnit? target = (GameUnit?)unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindCitizen(unitId) ?? unitMgr.FindGBot(unitId);
+                    if (target != null)
+                    {
+                        if (target.Tf != null) target.Tf.position = new Vector3(pos.x, pos.y, target.Tf.position.z);
+                        target.NodeUpdate();
+                        target.m_Unit = null;
+                        if (target.gameObject != null && !target.gameObject.activeSelf)
+                        {
+                            target.gameObject.SetActive(true);
+                        }
+                    }
+                }
+                else if (op == 2)
+                {
+                    var bMgr = GameMgr.Instance?._BuildingMgr;
+                    if (bMgr?.List_Building != null)
+                    {
+                        for (int i = 0; i < bMgr.List_Building.Count; i++)
+                        {
+                            if (bMgr.List_Building[i] is Building_GraveStone gs &&
+                                Vector2.Distance(gs.Pos_Tile, pos) < 1.5f &&
+                                !gs.List_DeathCitizen.Contains(unitId))
+                            {
+                                gs.Add_DeathCitizen(unitId);
+                                gs.Building_Update3();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[CitizenSyncManager] HandleClientCitizenCarrySync error (op={op}, unitId={unitId}): {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingRemoteCarry = false;
+            }
         }
     }
 }

@@ -12,7 +12,7 @@ namespace RatopiaCoop.Network
         public static CoopNetManager Instance { get; private set; } = null!;
 
         public const int DEFAULT_PORT = 7777;
-        public const string CONNECTION_KEY = "RatopiaCoop_v1";
+        public const string CONNECTION_KEY = "RatopiaCoop_v2";
 
         private LiteNetLib.NetManager? _netManager;
         private NetPeer? _serverPeer; // Set on Client
@@ -121,6 +121,7 @@ namespace RatopiaCoop.Network
             IsClient = false;
             StatusMessage = "Offline";
             OnDisconnectedEvent?.Invoke();
+            RatopiaCoop.Patches.SystemPatches.ResetPauseSyncCache();
         }
 
         public void SendPacket(PacketType type, NetDataWriter writer, DeliveryMethod deliveryMethod = DeliveryMethod.ReliableOrdered)
@@ -162,8 +163,28 @@ namespace RatopiaCoop.Network
         {
             if (IsHost && _clientPeer == null)
             {
-                request.AcceptIfKey(CONNECTION_KEY);
-                Plugin.Log.LogInfo($"[CoopNetManager] Connection request accepted from {request.RemoteEndPoint}");
+                string key = string.Empty;
+                try
+                {
+                    if (request.Data.AvailableBytes > 0)
+                    {
+                        key = request.Data.PeekString();
+                    }
+                }
+                catch { }
+
+                if (key == CONNECTION_KEY)
+                {
+                    request.Accept();
+                    Plugin.Log.LogInfo($"[CoopNetManager] Connection request accepted from {request.RemoteEndPoint}");
+                }
+                else
+                {
+                    NetDataWriter rejectWriter = new NetDataWriter();
+                    rejectWriter.Put($"Mod version mismatch! Host={Plugin.PLUGIN_VERSION} ({CONNECTION_KEY}), ClientKey='{key}'. Install the exact same RatopiaCoop version on both PCs.");
+                    request.Reject(rejectWriter);
+                    Plugin.Log.LogWarning($"[CoopNetManager] Rejected {request.RemoteEndPoint} due to protocol/version mismatch (ClientKey='{key}', Expected='{CONNECTION_KEY}').");
+                }
             }
             else
             {
@@ -187,6 +208,7 @@ namespace RatopiaCoop.Network
             }
 
             OnConnectedEvent?.Invoke();
+            RatopiaCoop.Patches.SystemPatches.ResetPauseSyncCache();
         }
 
         public void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
@@ -200,10 +222,26 @@ namespace RatopiaCoop.Network
             else if (IsClient && _serverPeer == peer)
             {
                 _serverPeer = null;
-                StatusMessage = $"Disconnected: {disconnectInfo.Reason}";
+                string extraReason = string.Empty;
+                try
+                {
+                    if (disconnectInfo.AdditionalData != null && disconnectInfo.AdditionalData.AvailableBytes > 0)
+                    {
+                        extraReason = disconnectInfo.AdditionalData.GetString();
+                    }
+                }
+                catch { }
+                StatusMessage = string.IsNullOrEmpty(extraReason)
+                    ? $"Disconnected: {disconnectInfo.Reason}"
+                    : extraReason;
+                if (!string.IsNullOrEmpty(extraReason))
+                {
+                    Plugin.Log.LogWarning($"[CoopNetManager] Disconnect detail: {extraReason}");
+                }
             }
 
             OnDisconnectedEvent?.Invoke();
+            RatopiaCoop.Patches.SystemPatches.ResetPauseSyncCache();
         }
 
         public void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)

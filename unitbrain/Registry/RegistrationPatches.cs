@@ -103,7 +103,8 @@ namespace RatopiaUnitBrain.Registry
         public static void GameUnit_DeathCheck_Postfix(GameUnit __instance)
         {
             if (__instance == null) return;
-            if (__instance.m_CharState == CharState.Death)
+            // Keep dead T_Citizen tracked in UnitRegistry so Host & Client can sync corpses and Cemetery burials
+            if (!(__instance is T_Citizen) && __instance.m_CharState == CharState.Death)
             {
                 UnitRegistry.Instance.Unregister(__instance);
             }

@@ -244,6 +244,11 @@ namespace RatopiaCoop.Patches
     [HarmonyPatch]
     public static class LegacyLoadMenuGuardPatch
     {
+        private static bool Prepare()
+        {
+            return AccessTools.Method(typeof(LoadMenuUI), "OnLegacyLoadEvent") != null;
+        }
+
         private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
         {
             var method = AccessTools.Method(typeof(LoadMenuUI), "OnLegacyLoadEvent");

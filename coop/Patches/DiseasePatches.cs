@@ -36,6 +36,18 @@ namespace RatopiaCoop.Patches
             return true;
         }
 
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.ReverseDisease))]
+        [HarmonyPrefix]
+        public static bool T_Citizen_ReverseDisease_Prefix()
+        {
+            if (SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
+            {
+                return BrainPuppeteer.IsApplyingRemoteDisease;
+            }
+            return true;
+        }
+
         [HarmonyPatch(typeof(PoolMgr), nameof(PoolMgr.MakeContaminants), typeof(Vector2), typeof(int), typeof(int))]
         [HarmonyPrefix]
         public static bool PoolMgr_MakeContaminants_Prefix()

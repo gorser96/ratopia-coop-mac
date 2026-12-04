@@ -23,6 +23,25 @@ namespace RatopiaUnitBrain.Data
         public bool IsInBuilding;
         public byte DiseaseLevel;
         public byte Cleanliness;
+        public byte StateFlags;
+
+        public const byte StateFlagDead = 1 << 0;
+        public const byte StateFlagRebellion = 1 << 1;
+        public const byte StateFlagRebellionSign = 1 << 2;
+        public const byte StateFlagCriminal = 1 << 3;
+        public const byte StateFlagInjury = 1 << 4;
+
+        public static byte GetStateFlags(GameUnit unit)
+        {
+            if (unit == null) return 0;
+            byte flags = 0;
+            if (unit.m_CharState == CharState.Death) flags |= StateFlagDead;
+            if (unit.m_CharState == CharState.Rebellion || (unit.m_Buff != null && unit.m_Buff.IsExist(C_Buff.Rebellion))) flags |= StateFlagRebellion;
+            if (unit.m_CharState == CharState.RebellionSign || (unit.m_Buff != null && unit.m_Buff.IsExist(C_Buff.RebellionSign))) flags |= StateFlagRebellionSign;
+            if (unit is T_Citizen cit && cit.m_Buff != null && cit.m_Buff.IsCriminal()) flags |= StateFlagCriminal;
+            if (unit.m_CharState == CharState.Injury) flags |= StateFlagInjury;
+            return flags;
+        }
 
         public static byte GetDiseaseLevel(GameUnit unit)
         {
@@ -56,7 +75,8 @@ namespace RatopiaUnitBrain.Data
                 WorkTargetPos = Vector2.zero,
                 IsInBuilding = false,
                 DiseaseLevel = GetDiseaseLevel(unit),
-                Cleanliness = unit is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100
+                Cleanliness = unit is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100,
+                StateFlags = GetStateFlags(unit)
             };
 
             if (unit.m_Spine != null && unit.m_Spine.skeleton != null)

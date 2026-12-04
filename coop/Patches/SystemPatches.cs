@@ -13,6 +13,16 @@ namespace RatopiaCoop.Patches
     {
         private static bool _isApplyingNetworkPause;
         private static bool _isApplyingNetworkInvasion;
+        private static bool _hasSentPauseState;
+        private static bool _lastSentPause;
+        private static float _lastSentTimeScale = -1f;
+
+        public static void ResetPauseSyncCache()
+        {
+            _hasSentPauseState = false;
+            _lastSentPause = false;
+            _lastSentTimeScale = -1f;
+        }
 
         #region Game Pause & Speed Synchronization
         private static bool ShouldSuppressGameplayPause()
@@ -57,9 +67,17 @@ namespace RatopiaCoop.Patches
 
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost)
             {
+                float curScale = Time.timeScale;
+                if (_hasSentPauseState && _lastSentPause == pause && Mathf.Abs(_lastSentTimeScale - curScale) < 0.01f)
+                    return;
+
+                _hasSentPauseState = true;
+                _lastSentPause = pause;
+                _lastSentTimeScale = curScale;
+
                 NetDataWriter writer = new NetDataWriter();
                 writer.Put(pause);
-                writer.Put(Time.timeScale);
+                writer.Put(curScale);
                 CoopNetManager.Instance.SendPacket(PacketType.GamePause, writer, DeliveryMethod.ReliableOrdered);
             }
         }
@@ -85,9 +103,18 @@ namespace RatopiaCoop.Patches
 
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost)
             {
+                bool paused = __instance.IsGamePause();
+                float sentScale = paused ? 0f : value;
+                if (_hasSentPauseState && _lastSentPause == paused && Mathf.Abs(_lastSentTimeScale - sentScale) < 0.01f)
+                    return;
+
+                _hasSentPauseState = true;
+                _lastSentPause = paused;
+                _lastSentTimeScale = sentScale;
+
                 NetDataWriter writer = new NetDataWriter();
-                writer.Put(__instance.IsGamePause());
-                writer.Put(__instance.IsGamePause() ? 0f : value);
+                writer.Put(paused);
+                writer.Put(sentScale);
                 CoopNetManager.Instance.SendPacket(PacketType.GamePause, writer, DeliveryMethod.ReliableOrdered);
             }
         }
@@ -117,6 +144,25 @@ namespace RatopiaCoop.Patches
                 if (!pause && timeScale > 0.01f && Mathf.Abs(Time.timeScale - timeScale) > 0.01f)
                 {
                     Time.timeScale = timeScale;
+                }
+                if (!pause && (SaveTransferManager.Instance == null || !SaveTransferManager.Instance.IsTransferring) && !SaveTransferManager.IsWorldLoading)
+                {
+                    if (Time.timeScale <= 0.01f)
+                    {
+                        Time.timeScale = curScale > 0.01f ? curScale : 1f;
+                    }
+                    if (Utility.UI.FadeMgr.IsActivate)
+                    {
+                        Utility.UI.FadeMgr.Hide();
+                    }
+                    if (sys.m_WaitFadeUI != null && sys.m_WaitFadeUI.gameObject.activeSelf && !sys.IsExpeditionWait())
+                    {
+                        sys.m_WaitFadeUI.SetActive(false);
+                    }
+                    if (sys.m_LoadFade != null && sys.m_LoadFade.gameObject.activeSelf)
+                    {
+                        sys.m_LoadFade.SetActivate(false);
+                    }
                 }
             }
             finally
@@ -321,6 +367,89 @@ namespace RatopiaCoop.Patches
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
             if (CoopNetManager.Instance.IsClient && __instance is T_Citizen && value < 0f) return false;
             return true;
+        }
+
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.HappyCheck))]
+        [HarmonyPrefix]
+        public static bool T_Citizen_HappyCheck_Prefix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance.IsClient) return false;
+            return true;
+        }
+
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.DevilTemptationSetting))]
+        [HarmonyPrefix]
+        public static bool T_Citizen_DevilTemptationSetting_Prefix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance.IsClient) return false;
+            return true;
+        }
+
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.RebellionSignSetting))]
+        [HarmonyPrefix]
+        public static bool T_Citizen_RebellionSignSetting_Prefix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance.IsClient)
+            {
+                return RatopiaUnitBrain.Puppeteer.BrainPuppeteer.IsApplyingRemoteRebellion;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.RebellionSetting), new System.Type[] { typeof(bool) })]
+        [HarmonyPrefix]
+        public static bool T_Citizen_RebellionSetting_Prefix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance.IsClient)
+            {
+                return RatopiaUnitBrain.Puppeteer.BrainPuppeteer.IsApplyingRemoteRebellion;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.DeathCheck), new System.Type[] { typeof(int) })]
+        [HarmonyPrefix]
+        public static bool T_Citizen_DeathCheck_Prefix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance.IsClient)
+            {
+                return RatopiaUnitBrain.Puppeteer.BrainPuppeteer.IsApplyingRemoteDeath;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(T_Citizen), nameof(T_Citizen.DeathCheck), new System.Type[] { typeof(int) })]
+        [HarmonyPostfix]
+        public static void T_Citizen_DeathCheck_Postfix(T_Citizen __instance, int _key)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (__instance.m_ID == 777 || __instance.m_ID == 778) return;
+
+            CitizenSyncManager.Instance?.SendUnitDeathEvent(__instance, _key);
+        }
+
+        [HarmonyPatch(typeof(T_UnitMgr), nameof(T_UnitMgr.MakeCitizen), new System.Type[] { typeof(Vector2) })]
+        [HarmonyPostfix]
+        public static void T_UnitMgr_MakeCitizen_Postfix(T_Citizen __result)
+        {
+            if (__result == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            CitizenSyncManager.Instance?.SendCitizenIdentity(__result);
+        }
+
+        [HarmonyPatch(typeof(T_UnitMgr), nameof(T_UnitMgr.MakeCitizenByChild), new System.Type[] { typeof(Vector2), typeof(CCMake_Info), typeof(int) })]
+        [HarmonyPostfix]
+        public static void T_UnitMgr_MakeCitizenByChild_Postfix(T_Citizen __result)
+        {
+            if (__result == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            CitizenSyncManager.Instance?.SendCitizenIdentity(__result);
         }
         #endregion
 

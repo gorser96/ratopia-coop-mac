@@ -14,6 +14,8 @@ namespace RatopiaUnitBrain.Puppeteer
         public static BrainPuppeteer Instance => _instance ??= new BrainPuppeteer();
 
         public static bool IsApplyingRemoteDisease { get; private set; }
+        public static bool IsApplyingRemoteDeath { get; set; }
+        public static bool IsApplyingRemoteRebellion { get; set; }
 
         private class PuppetMotionState
         {
@@ -425,13 +427,26 @@ namespace RatopiaUnitBrain.Puppeteer
                 if (snapshot.CharState == CharState.Death && unit.m_CharState != CharState.Death)
                 {
                     StopPuppetWorkGauge(unit);
-                    unit.DeathCheck(0);
+                    try
+                    {
+                        IsApplyingRemoteDeath = true;
+                        unit.DeathCheck(0);
+                    }
+                    finally
+                    {
+                        IsApplyingRemoteDeath = false;
+                    }
                     return;
                 }
 
                 if (unit.m_CharState != snapshot.CharState && snapshot.CharState != CharState.Death)
                 {
                     unit.SetCharState(snapshot.CharState);
+                }
+
+                if (unit is T_Citizen citizenStatus && snapshot.CharState != CharState.Death)
+                {
+                    ApplyCitizenStatusFlags(citizenStatus, snapshot.StateFlags, snapshot.CharState);
                 }
 
                 // Building Z-Order
@@ -528,6 +543,68 @@ namespace RatopiaUnitBrain.Puppeteer
             finally
             {
                 IsApplyingRemoteDisease = false;
+            }
+        }
+
+        private static void ApplyCitizenStatusFlags(T_Citizen citizen, byte stateFlags, CharState snapshotCharState)
+        {
+            if (citizen == null || citizen.m_Buff == null) return;
+
+            bool hostRebellion = (stateFlags & UnitBrainSnapshot.StateFlagRebellion) != 0;
+            bool localRebellion = citizen.m_CharState == CharState.Rebellion || citizen.m_Buff.IsExist(C_Buff.Rebellion);
+            if (hostRebellion != localRebellion)
+            {
+                try
+                {
+                    IsApplyingRemoteRebellion = true;
+                    if (hostRebellion)
+                    {
+                        if (!citizen.m_Buff.IsExist(C_Buff.Rebellion))
+                        {
+                            citizen.m_Buff.BuffRefSet(C_Buff.Rebellion, string.Empty, C_Buff_Category.None, 1f, 24);
+                        }
+                        if (citizen.m_CharState != CharState.Rebellion)
+                        {
+                            citizen.SetCharState(CharState.Rebellion);
+                        }
+                    }
+                    else
+                    {
+                        citizen.m_Buff.BuffKill(C_Buff.Rebellion);
+                        if (citizen.m_CharState == CharState.Rebellion && snapshotCharState != CharState.Rebellion)
+                        {
+                            citizen.SetCharState(snapshotCharState);
+                        }
+                    }
+                    citizen.NameUpdate();
+                }
+                catch { }
+                finally
+                {
+                    IsApplyingRemoteRebellion = false;
+                }
+            }
+
+            bool hostRebSign = (stateFlags & UnitBrainSnapshot.StateFlagRebellionSign) != 0;
+            if (!hostRebSign && citizen.m_Buff.IsExist(C_Buff.RebellionSign))
+            {
+                citizen.m_Buff.BuffKill(C_Buff.RebellionSign);
+            }
+
+            bool hostCriminal = (stateFlags & UnitBrainSnapshot.StateFlagCriminal) != 0;
+            bool localCriminal = citizen.m_Buff.IsCriminal();
+            if (hostCriminal != localCriminal)
+            {
+                if (hostCriminal)
+                {
+                    citizen.m_Buff.BuffRefSet(C_Buff.Criminal, string.Empty, C_Buff_Category.None, 1f, 24);
+                }
+                else
+                {
+                    citizen.m_Buff.BuffKill(C_Buff.Criminal);
+                    citizen.m_Buff.BuffKill(C_Buff.Criminal_Lv2);
+                }
+                citizen.NameUpdate();
             }
         }
 

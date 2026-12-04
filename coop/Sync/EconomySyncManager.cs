@@ -95,8 +95,19 @@ namespace RatopiaCoop.Sync
 
                     var eco = GameMgr.Instance._EcoMgr;
                     eco.Country_SetGold(gold);
+                    int prevBoneMedal = eco.m_BoneMedal;
                     eco.m_BoneMedal = boneMedal;
-                    eco.m_BoneMedalUI?.TxtUpdate();
+                    if (eco.m_BoneMedalUI != null)
+                    {
+                        if (boneMedal > prevBoneMedal)
+                        {
+                            eco.m_BoneMedalUI.TxtUpdate();
+                        }
+                        else if (boneMedal < prevBoneMedal && eco.m_BoneMedalUI.Txt_Num != null)
+                        {
+                            eco.m_BoneMedalUI.Txt_Num.text = Utility.Data.DigitsCalculator.GetDigitsCalculate(boneMedal, 6);
+                        }
+                    }
 
                     var prosUI = GameMgr.Instance._ProsperityUI;
                     if (prosUI != null && GameMgr.Instance._DB_Mgr != null)

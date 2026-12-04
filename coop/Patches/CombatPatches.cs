@@ -187,7 +187,10 @@ namespace RatopiaCoop.Patches
                     return instance == qm.LocalCharacter; // Host controls RemoteCharacter
 
                 if (!IsLocalPlayerAttacking && tag != Unit_Attacekd_Tag.Queen)
-                    return true;
+                {
+                    // Host is strictly authoritative for environmental, disease, hunger, fire, and AI damage on non-Queen units
+                    return false;
+                }
 
                 Vector2 targetPos = instance.Tf != null ? (Vector2)instance.Tf.position : Vector2.zero;
                 CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Unit, instance.m_ID, -dmg, (byte)tag, id, targetPos);

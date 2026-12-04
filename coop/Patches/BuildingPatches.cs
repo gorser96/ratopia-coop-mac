@@ -557,6 +557,74 @@ namespace RatopiaCoop.Patches
             WorldSyncManager.Instance?.SendSingleBuildingState(__instance.m_Building);
         }
 
+        [HarmonyPatch(typeof(MasonryInfo), nameof(MasonryInfo.InfoUpdate))]
+        [HarmonyPrefix]
+        public static void MasonryInfo_InfoUpdate_Prefix(MasonryInfo __instance)
+        {
+            SanitizeMasonryState(__instance);
+        }
+
+        internal static void SanitizeMasonryState(MasonryInfo? masonry)
+        {
+            if (masonry == null || masonry.m_Building == null || masonry.m_Building.m_Info == null) return;
+            if (masonry.m_Building.m_Info.Ability != BuildAbility.Masonry) return;
+
+            var bld = masonry.m_Building;
+            var info = bld.m_Info;
+            var db = GameMgr.Instance?._DB_Mgr?.Dic_TileDB;
+            if (db == null || info.List_Effect3 == null || info.List_Effect3.Count == 0) return;
+
+            if (bld.m_ProductIndex < 0 || bld.m_ProductIndex >= info.List_Effect3.Count)
+            {
+                bld.m_ProductIndex = 0;
+            }
+
+            TileType expectedType = info.List_Effect3[bld.m_ProductIndex];
+            if (masonry.m_ProductSlot == null)
+            {
+                masonry.m_ProductSlot = new MatSlot_OC();
+            }
+
+            if (masonry.m_ProductSlot.m_TileType != expectedType || !db.ContainsKey(masonry.m_ProductSlot.m_TileType))
+            {
+                if (db.TryGetValue(expectedType, out var tileInfoForProduct) && tileInfoForProduct != null)
+                {
+                    int prodCount = (tileInfoForProduct.Arr_Product_Num != null && tileInfoForProduct.Arr_Product_Num.Length > 0)
+                        ? tileInfoForProduct.Arr_Product_Num[0]
+                        : 1;
+                    masonry.m_ProductSlot.InfoSet(expectedType, prodCount);
+                }
+            }
+
+            bld.m_ProductType = masonry.m_ProductSlot.m_TileType;
+
+            int maxRecipe = int.MaxValue;
+            if (db.TryGetValue(masonry.m_ProductSlot.m_TileType, out var matTileInfo) && matTileInfo?.List_Material != null)
+            {
+                maxRecipe = Mathf.Min(maxRecipe, matTileInfo.List_Material.Length - 1);
+            }
+            if (db.TryGetValue(expectedType, out var bpTileInfo) && bpTileInfo?.Arr_BP != null)
+            {
+                maxRecipe = Mathf.Min(maxRecipe, bpTileInfo.Arr_BP.Length - 1);
+            }
+
+            if (maxRecipe >= 0 && maxRecipe < int.MaxValue)
+            {
+                int clampedRecipe = Mathf.Clamp(bld.m_RecipeNum, 0, maxRecipe);
+                bld.m_RecipeNum = clampedRecipe;
+                masonry.m_RecipeNum = Mathf.Clamp(masonry.m_RecipeNum, 0, maxRecipe);
+                if (masonry.m_RecipeNum != clampedRecipe)
+                {
+                    masonry.m_RecipeNum = clampedRecipe;
+                }
+            }
+            else
+            {
+                bld.m_RecipeNum = 0;
+                masonry.m_RecipeNum = 0;
+            }
+        }
+
         [HarmonyPatch(typeof(MasonryInfo), nameof(MasonryInfo.ProductSelect), typeof(int), typeof(int))]
         [HarmonyPrefix]
         public static bool MasonryInfo_ProductSelect_Prefix(MasonryInfo __instance, int index, int _abcNum)
@@ -584,6 +652,28 @@ namespace RatopiaCoop.Patches
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
 
             WorldSyncManager.Instance?.SendSingleBuildingState(__instance.m_Building);
+        }
+
+        [HarmonyPatch(typeof(Building_GraveStone), nameof(Building_GraveStone.Add_DeathCitizen), new Type[] { typeof(int) })]
+        [HarmonyPrefix]
+        public static void Building_GraveStone_Add_DeathCitizen_Prefix(Building_GraveStone __instance, int _index)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading || CitizenSyncManager.IsApplyingRemoteCarry) return;
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
+            {
+                CitizenSyncManager.Instance?.SendRequestCitizenCarry(2, _index, __instance.Pos_Tile);
+            }
+        }
+
+        [HarmonyPatch(typeof(Building_GraveStone), nameof(Building_GraveStone.Add_DeathCitizen), new Type[] { typeof(int) })]
+        [HarmonyPostfix]
+        public static void Building_GraveStone_Add_DeathCitizen_Postfix(Building_GraveStone __instance, int _index)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading || CitizenSyncManager.IsApplyingRemoteCarry) return;
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost)
+            {
+                CitizenSyncManager.Instance?.SendCitizenCarrySync(2, 777, _index, __instance.Pos_Tile);
+            }
         }
 
         public static void SetSyncingBuildSet(bool value)

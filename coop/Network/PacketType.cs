@@ -25,6 +25,8 @@ namespace RatopiaCoop.Network
         SceneTransition = 0x26,      // BUG FIX #3: Position preservation during scene changes
         PlayerProfileSync = 0x27,    // Player custom nickname, world-tag color & skin sync
         PlayerProgressSync = 0x28,   // Player 2 stats, XP, Queen abilities, perk points & skills per-world sync
+        RequestCitizenCarry = 0x29,  // Client picks up/drops/buries citizen or GBot -> Host validates & applies
+        CitizenCarrySync = 0x2A,     // Host authoritative citizen/GBot carry & burial sync -> Client
         CitizenAssignment = 0x2C,    // Worker job/home assignment request & authoritative sync
         SessionDefeat = 0x2F,        // Shared game-over / defeat notification from Host
 
@@ -69,6 +71,8 @@ namespace RatopiaCoop.Network
         BuildingHealthSync = 0x58,   // Host authoritative Building HP / NeedRepair fire state -> Client
         ContaminantsSync = 0x59,     // Host authoritative floor contaminants list -> Client
         BuildingBatchSync = 0x5A,    // Host hybrid delta (4s) + full batch (18s) building reconciliation -> Client
+        UnitIdentitySync = 0x5B,     // Host citizen identity (name, gender, grade, skin) -> Client
+        UnitDeathEvent = 0x5C,       // Host authoritative citizen death/grave notification -> Client
 
         // Social / Chat (0x60 - 0x6F)
         ChatMessage = 0x60,

@@ -16,7 +16,7 @@ namespace RatopiaCoop
     {
         public const string PLUGIN_GUID = "com.ratopia.coop";
         public const string PLUGIN_NAME = "Ratopia LAN Co-op Mod";
-        public const string PLUGIN_VERSION = "1.1.1";
+        public const string PLUGIN_VERSION = "1.1.2";
         public const string UNITBRAIN_GUID = "com.ratopiacoop.unitbrain";
 
         public static Plugin Instance { get; private set; } = null!;
