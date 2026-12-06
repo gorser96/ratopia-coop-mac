@@ -84,6 +84,8 @@ namespace RatopiaCoop.Sync
             BrainSensor.Instance.OnBackpackChanged += OnHostBackpackChanged;
             BrainSensor.Instance.OnSpeechBubble += OnHostSpeechBubble;
             BrainSensor.Instance.OnAttackAction += OnHostAttackAction;
+            BrainSensor.Instance.OnHunterAttackAction += OnHostHunterAttackAction;
+            BrainSensor.Instance.OnUnitDamagedOrDied += OnHostUnitDamagedOrDied;
         }
 
         private void OnDestroy()
@@ -105,6 +107,8 @@ namespace RatopiaCoop.Sync
             BrainSensor.Instance.OnBackpackChanged -= OnHostBackpackChanged;
             BrainSensor.Instance.OnSpeechBubble -= OnHostSpeechBubble;
             BrainSensor.Instance.OnAttackAction -= OnHostAttackAction;
+            BrainSensor.Instance.OnHunterAttackAction -= OnHostHunterAttackAction;
+            BrainSensor.Instance.OnUnitDamagedOrDied -= OnHostUnitDamagedOrDied;
         }
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -397,6 +401,31 @@ namespace RatopiaCoop.Sync
                 showWorkGauge: false);
         }
 
+        private void OnHostHunterAttackAction(GameUnit unit, AniState aniState)
+        {
+            if (unit == null) return;
+            SendUnitAction(
+                unit,
+                UnitTaskType.Attacking,
+                aniState,
+                string.Empty,
+                0f,
+                TileType.None,
+                showWorkGauge: false);
+        }
+
+        private void OnHostUnitDamagedOrDied(GameUnit unit, float curHp, float maxHp, bool isDead, Vector2 knockback)
+        {
+            if (!isDead || unit == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (unit.m_ID == 777 || unit.m_ID == 778) return;
+
+            if (unit is GameEnemy enemy)
+            {
+                SendUnitDeathEvent(enemy, 0);
+            }
+        }
+
         // =========================================================================
         // PERIODIC DELTA HEARTBEAT & RECONCILIATION (Sequenced, 4 Hz)
         // =========================================================================
@@ -509,6 +538,9 @@ namespace RatopiaCoop.Sync
                     writer.Put(UnitBrainSnapshot.GetStateFlags(u));
                     writer.Put(UnitBrainSnapshot.GetDiseaseLevel(u));
                     writer.Put(u is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100);
+                    writer.Put(u is T_Citizen citG ? citG.m_Gold : 0f);
+                    writer.Put(u is T_Citizen citGr ? (byte)Mathf.Clamp((int)citGr.m_Grade, 0, 255) : (byte)0);
+                    writer.Put(u is T_Citizen citTax ? citTax.GetAllTaxValue() : 0f);
                 }
 
                 CoopNetManager.Instance.SendPacket(PacketType.CitizenSync, writer, DeliveryMethod.ReliableOrdered);
@@ -758,6 +790,9 @@ namespace RatopiaCoop.Sync
                 byte stateFlags = reader.GetByte();
                 byte diseaseLevel = reader.GetByte();
                 byte cleanliness = reader.GetByte();
+                float gold = reader.AvailableBytes >= 9 ? reader.GetFloat() : 0f;
+                byte grade = reader.AvailableBytes >= 5 ? reader.GetByte() : (byte)0;
+                float pendingTax = reader.AvailableBytes >= 4 ? reader.GetFloat() : 0f;
 
                 NetworkUnitId unitId = new NetworkUnitId(kind, id);
                 _unitLastSeen[unitId.Packed] = now;
@@ -765,13 +800,17 @@ namespace RatopiaCoop.Sync
                 GameUnit unit = GetOrSpawnPuppetUnit(unitId, new Vector2(x, y), enemyType);
                 if (unit != null)
                 {
+                    CharState prevState = unit.m_CharState;
+                    CharState fallbackState = (prevState == CharState.Death || prevState == CharState.Rebellion || prevState == CharState.RebellionSign || prevState == CharState.Injury)
+                        ? CharState.None
+                        : prevState;
                     CharState resolvedCharState = (curHp <= 0 || (stateFlags & UnitBrainSnapshot.StateFlagDead) != 0)
                         ? CharState.Death
                         : ((stateFlags & UnitBrainSnapshot.StateFlagRebellion) != 0
                             ? CharState.Rebellion
                             : ((stateFlags & UnitBrainSnapshot.StateFlagRebellionSign) != 0
                                 ? CharState.RebellionSign
-                                : ((stateFlags & UnitBrainSnapshot.StateFlagInjury) != 0 ? CharState.Injury : unit.m_CharState)));
+                                : ((stateFlags & UnitBrainSnapshot.StateFlagInjury) != 0 ? CharState.Injury : fallbackState)));
 
                     UnitBrainSnapshot snapshot = new UnitBrainSnapshot
                     {
@@ -794,7 +833,10 @@ namespace RatopiaCoop.Sync
                         IsInBuilding = inBuilding,
                         DiseaseLevel = diseaseLevel,
                         Cleanliness = cleanliness,
-                        StateFlags = stateFlags
+                        StateFlags = stateFlags,
+                        Gold = gold,
+                        Grade = grade,
+                        PendingTax = pendingTax
                     };
                     BrainPuppeteer.Instance.ApplyStateSnapshot(unit, snapshot);
                 }
@@ -1126,18 +1168,19 @@ namespace RatopiaCoop.Sync
             }
         }
 
-        public void SendUnitDeathEvent(T_Citizen citizen, int deathKey)
+        public void SendUnitDeathEvent(GameUnit unit, int deathKey)
         {
-            if (citizen == null || SaveTransferManager.IsWorldLoading) return;
+            if (unit == null || SaveTransferManager.IsWorldLoading) return;
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
-            if (citizen.m_ID == 777 || citizen.m_ID == 778) return;
+            if (unit.m_ID == 777 || unit.m_ID == 778) return;
 
-            Vector3 pos = citizen.Tf != null ? citizen.Tf.position : citizen.transform.position;
+            Vector3 pos = unit.Tf != null ? unit.Tf.position : unit.transform.position;
             NetDataWriter writer = new NetDataWriter();
-            writer.Put(citizen.m_ID);
+            writer.Put(unit.m_ID);
             writer.Put(deathKey);
             writer.Put(pos.x);
             writer.Put(pos.y);
+            writer.Put((byte)NetworkUnitId.FromUnit(unit).Kind);
             CoopNetManager.Instance.SendPacket(PacketType.UnitDeathEvent, writer, DeliveryMethod.ReliableOrdered);
         }
 
@@ -1150,8 +1193,43 @@ namespace RatopiaCoop.Sync
             int deathKey = reader.GetInt();
             float x = reader.GetFloat();
             float y = reader.GetFloat();
+            NetworkUnitKind kind = reader.AvailableBytes >= 1 ? (NetworkUnitKind)reader.GetByte() : NetworkUnitKind.Citizen;
 
             var unitMgr = GameMgr.Instance?._T_UnitMgr;
+            if (kind == NetworkUnitKind.Enemy)
+            {
+                GameEnemy? enemy = null;
+                if (UnitRegistry.Instance.TryGetUnit(new NetworkUnitId(NetworkUnitKind.Enemy, id), out var eu) && eu is GameEnemy regEnemy)
+                {
+                    enemy = regEnemy;
+                }
+                else if (unitMgr?.List_AllEnemy != null)
+                {
+                    enemy = unitMgr.List_AllEnemy.Find(e => e != null && e.m_ID == id);
+                    if (enemy == null)
+                    {
+                        float bestDist = 2.5f;
+                        Vector2 deathPos = new Vector2(x, y);
+                        for (int i = 0; i < unitMgr.List_AllEnemy.Count; i++)
+                        {
+                            var e = unitMgr.List_AllEnemy[i];
+                            if (e == null || e.m_CharState == CharState.Death || e.Tf == null) continue;
+                            float d = Vector2.Distance(e.Tf.position, deathPos);
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                enemy = e;
+                            }
+                        }
+                    }
+                }
+                if (enemy != null)
+                {
+                    BrainPuppeteer.Instance.ApplyEnemyDeath(enemy);
+                }
+                return;
+            }
+
             T_Citizen? citizen = null;
             if (UnitRegistry.Instance.TryGetUnit(new NetworkUnitId(NetworkUnitKind.Citizen, id), out var u) && u is T_Citizen cit)
             {
@@ -1335,12 +1413,19 @@ namespace RatopiaCoop.Sync
                 {
                     var house = FindNearestBuildingOfType<Building_House>(pos, 2.5f);
                     T_Citizen? citizen = unitMgr.FindCitizen(unitId);
-                    if (house != null && citizen != null && house.m_BuildInfoUI != null && house.m_BuildInfoUI.IsGuestReady())
+                    bool houseReady = house != null && (house is Building_Canopy
+                        ? house.IsFunctionOK()
+                        : (house.m_BuildInfoUI != null && house.m_BuildInfoUI.IsGuestReady()));
+                    if (house != null && citizen != null && houseReady)
                     {
                         if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
                         {
-                            worker.DropAction();
+                            worker.List_Gathering.Clear();
+                            worker.m_GatherUnitIndex = 0;
+                            worker.Drop_GatheringList();
+                            worker.SetCharState(CharState.None);
                         }
+                        citizen.gameObject.SetActive(true);
                         if (house.GuestSet(citizen))
                         {
                             if (house is Building_Canopy) house.Building_Update2(2f);
@@ -1431,7 +1516,7 @@ namespace RatopiaCoop.Sync
                 else if (op == 1)
                 {
                     GameUnit? target = (GameUnit?)unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindCitizen(unitId) ?? unitMgr.FindGBot(unitId);
-                    if (target != null)
+                    if (target != null && !IsUnitSeatedInBuilding(unitId))
                     {
                         if (target.Tf != null) target.Tf.position = new Vector3(pos.x, pos.y, target.Tf.position.z);
                         target.NodeUpdate();
@@ -1450,19 +1535,38 @@ namespace RatopiaCoop.Sync
                         for (int i = 0; i < bMgr.List_Building.Count; i++)
                         {
                             if (bMgr.List_Building[i] is Building_GraveStone gs &&
-                                Vector2.Distance(gs.Pos_Tile, pos) < 1.5f &&
-                                !gs.List_DeathCitizen.Contains(unitId))
+                                Vector2.Distance(gs.Pos_Tile, pos) < 1.5f)
                             {
-                                gs.Add_DeathCitizen(unitId);
-                                gs.Building_Update3();
+                                if (!gs.List_DeathCitizen.Contains(unitId))
+                                {
+                                    gs.Add_DeathCitizen(unitId);
+                                    gs.Building_Update3();
+                                }
                                 break;
                             }
                         }
+                    }
+                    var corpse = unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindCitizen(unitId);
+                    if (corpse != null)
+                    {
+                        if (corpse.gameObject != null) corpse.gameObject.SetActive(false);
                     }
                 }
                 else if (op == 3)
                 {
                     var prison = FindNearestBuildingOfType<Building_Prison>(pos, 2.5f);
+                    var cit = unitMgr.FindCitizen(unitId);
+                    if (cit != null)
+                    {
+                        if (cit.m_CharState == CharState.Injury)
+                        {
+                            cit.SetCharState(CharState.None);
+                        }
+                        if (cit.m_Buff != null && !cit.m_Buff.IsCriminal())
+                        {
+                            cit.m_Buff.BuffRefSet(C_Buff.Criminal, string.Empty, C_Buff_Category.None, 1f, 24);
+                        }
+                    }
                     if (prison != null && !prison.List_PrisonCitizen.Contains(unitId))
                     {
                         prison.Add_Citizen(unitId);
@@ -1474,6 +1578,15 @@ namespace RatopiaCoop.Sync
                     T_Citizen? citizen = unitMgr.FindCitizen(unitId);
                     if (house != null && citizen != null)
                     {
+                        if (citizen.gameObject != null && !citizen.gameObject.activeSelf)
+                        {
+                            citizen.gameObject.SetActive(true);
+                        }
+                        if (house.IsGuestUse && house.m_GuestID != unitId)
+                        {
+                            house.IsGuestUse = false;
+                            house.m_GuestID = 0;
+                        }
                         house.GuestSet(citizen);
                         if (house is Building_Canopy) house.Building_Update2(2f);
                     }
@@ -1485,6 +1598,49 @@ namespace RatopiaCoop.Sync
                     if (station != null && gBot != null)
                     {
                         station.GuestSet(gBot);
+                    }
+                }
+                else if (op == 7) // Prison release by citizen ID
+                {
+                    var prison = FindNearestBuildingOfType<Building_Prison>(pos, 2.5f);
+                    if (prison != null)
+                    {
+                        prison.Building_Update2(unitId);
+                    }
+                    var cit = unitMgr.FindCitizen(unitId);
+                    if (cit != null)
+                    {
+                        if (cit.m_Buff != null)
+                        {
+                            cit.m_Buff.BuffKill(C_Buff.Criminal);
+                            cit.m_Buff.BuffKill(C_Buff.Criminal_Lv2);
+                            cit.m_Buff.BuffKill(C_Buff.Imprison);
+                        }
+                        cit.m_ImprisonCheck = false;
+                        if (cit.m_CriminalEffect != null)
+                        {
+                            cit.m_CriminalEffect.DestroyEffect();
+                            cit.m_CriminalEffect = null;
+                        }
+                        cit.SetZ_Order(back: false);
+                        cit.NameUpdate();
+                    }
+                }
+                else if (op == 8) // Prison BuildingWorkingStop
+                {
+                    var prison = FindNearestBuildingOfType<Building_Prison>(pos, 2.5f);
+                    if (prison != null)
+                    {
+                        for (int i = 0; i < prison.List_PrisonCitizen.Count; i++)
+                        {
+                            var cit = unitMgr.FindCitizen(prison.List_PrisonCitizen[i]);
+                            if (cit != null && cit.m_CriminalEffect != null)
+                            {
+                                cit.m_CriminalEffect.DestroyEffect();
+                                cit.m_CriminalEffect = null;
+                            }
+                        }
+                        prison.BuildingWorkingStop(false);
                     }
                 }
                 else if (op == 6)
@@ -1511,6 +1667,25 @@ namespace RatopiaCoop.Sync
             {
                 IsApplyingRemoteCarry = false;
             }
+        }
+
+        private static bool IsUnitSeatedInBuilding(int unitId)
+        {
+            var buildings = GameMgr.Instance?._BuildingMgr?.List_Building;
+            if (buildings == null) return false;
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                var b = buildings[i];
+                if (b is Building_GraveStone gs && gs.List_DeathCitizen != null && gs.List_DeathCitizen.Contains(unitId))
+                    return true;
+                if (b is Building_Prison pr && pr.List_PrisonCitizen != null && pr.List_PrisonCitizen.Contains(unitId))
+                    return true;
+                if (b is Building_House hs && hs.IsGuestUse && hs.m_GuestID == unitId)
+                    return true;
+                if (b is Building_RatronStation rs && rs.IsGuestUse && rs.m_GuestID == unitId)
+                    return true;
+            }
+            return false;
         }
 
         private static T? FindNearestBuildingOfType<T>(Vector2 pos, float maxDist) where T : Building

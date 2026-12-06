@@ -27,6 +27,7 @@ namespace RatopiaCoop.Network
         PlayerProgressSync = 0x28,   // Player 2 stats, XP, Queen abilities, perk points & skills per-world sync
         RequestCitizenCarry = 0x29,  // Client picks up/drops/buries citizen or GBot -> Host validates & applies
         CitizenCarrySync = 0x2A,     // Host authoritative citizen/GBot carry & burial sync -> Client
+        RequestTaxCollect = 0x2B,    // Client collects citizen taxes via PolicyUI -> Host validates & executes
         CitizenAssignment = 0x2C,    // Worker job/home assignment request & authoritative sync
         SessionDefeat = 0x2F,        // Shared game-over / defeat notification from Host
 
@@ -77,9 +78,12 @@ namespace RatopiaCoop.Network
         UnitDeathEvent = 0x5C,       // Host authoritative citizen death/grave notification -> Client
         AnimalDeath = 0x5D,          // Host authoritative animal death/despawn -> Client
         BuildingLinkSync = 0x5E,     // Host authoritative building link / copy-setting sync -> Client
+        ResearchQueueSync = 0x5F,    // Host active research queues & times -> Client
+        ProsRewardSync = 0x62,       // Host prosperity special unlocks & chosen rewards -> Client
 
         // Social / Chat (0x60 - 0x6F)
         ChatMessage = 0x60,
+        PolicySync = 0x61,           // Host Policy_Data (laws & tax presets) -> Client
 
         // Floor Items & Storage Synchronization (0x70 - 0x7F)
         TileObjectSpawn = 0x70,

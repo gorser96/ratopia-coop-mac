@@ -51,6 +51,11 @@ namespace RatopiaUnitBrain.Sensor
         public event Action<GameUnit, bool>? OnAttackAction;
 
         /// <summary>
+        /// Fired when hunter/citizen performs a specific ranged/hunt AniState attack.
+        /// </summary>
+        public event Action<GameUnit, AniState>? OnHunterAttackAction;
+
+        /// <summary>
         /// Fired for animal state synchronization.
         /// </summary>
         public event Action<AnimalBody, Vector2, bool, string, float>? OnAnimalStateChanged;
@@ -101,6 +106,12 @@ namespace RatopiaUnitBrain.Sensor
         {
             if (unit == null) return;
             OnAttackAction?.Invoke(unit, isBow);
+        }
+
+        public void RaiseHunterAttack(GameUnit unit, AniState aniState)
+        {
+            if (unit == null) return;
+            OnHunterAttackAction?.Invoke(unit, aniState);
         }
 
         public void RaiseAnimalStateChanged(AnimalBody animal, Vector2 pos, bool facingRight, string animName, float curHp)

@@ -82,17 +82,30 @@ namespace RatopiaCoop.Patches
         }
 
         [HarmonyPrefix]
-        public static void Prefix(WorldObject __instance)
+        public static bool Prefix(WorldObject __instance)
         {
-            if (__instance == null) return;
-            if (WorldSyncManager.Instance == null || WorldSyncManager.Instance.IsApplyingRemoteWorldObject) return;
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
-            if (SaveTransferManager.IsWorldLoading) return;
-            if (!CoopNetManager.Instance.IsHost) return;
+            if (__instance == null) return true;
+            if (WorldSyncManager.Instance == null || WorldSyncManager.Instance.IsApplyingRemoteWorldObject) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (SaveTransferManager.IsWorldLoading) return true;
 
             int x = Mathf.RoundToInt(__instance.m_Pos.x);
             int y = Mathf.RoundToInt(__instance.m_Pos.y);
-            WorldSyncManager.Instance.SendWorldObjectUpdate(x, y, 0, isDestroyed: true, (short)__instance.m_TileType);
+
+            if (CoopNetManager.Instance.IsClient)
+            {
+                if (!__instance.m_Gatherd)
+                {
+                    WorldSyncManager.Instance.SendRequestHarvestWorldObj(x, y, isDestroy: true);
+                }
+                return true;
+            }
+
+            if (CoopNetManager.Instance.IsHost)
+            {
+                WorldSyncManager.Instance.SendWorldObjectUpdate(x, y, 0, isDestroyed: true, (short)__instance.m_TileType);
+            }
+            return true;
         }
     }
 

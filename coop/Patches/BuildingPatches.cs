@@ -744,8 +744,8 @@ namespace RatopiaCoop.Patches
             {
                 Building bld = __instance.m_Building;
                 WorldSyncManager.Instance?.SendRequestBuildingAction(1, bld.Pos_Tile.x, bld.Pos_Tile.y, index, _abcNum);
-                // Let Host authoritatively apply recipe selection & echo state back to Client
-                return false;
+                // Allow local UI state update so BatchUI -> BI_MasonryUI.ProductSelect never sees m_ProductIndex == -1
+                return true;
             }
 
             return true;
@@ -763,13 +763,36 @@ namespace RatopiaCoop.Patches
 
         [HarmonyPatch(typeof(Building_GraveStone), nameof(Building_GraveStone.Add_DeathCitizen), new Type[] { typeof(int) })]
         [HarmonyPrefix]
-        public static void Building_GraveStone_Add_DeathCitizen_Prefix(Building_GraveStone __instance, int _index)
+        public static bool Building_GraveStone_Add_DeathCitizen_Prefix(Building_GraveStone __instance, int _index)
         {
-            if (__instance == null || SaveTransferManager.IsWorldLoading || CitizenSyncManager.IsApplyingRemoteCarry) return;
+            if (__instance == null || SaveTransferManager.IsWorldLoading || CitizenSyncManager.IsApplyingRemoteCarry) return true;
             if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsClient)
             {
                 CitizenSyncManager.Instance?.SendRequestCitizenCarry(2, _index, __instance.Pos_Tile);
+                return false;
             }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Building_Prison), nameof(Building_Prison.Building_Update2), new Type[] { typeof(float) })]
+        [HarmonyPostfix]
+        public static void Building_Prison_Building_Update2_Postfix(Building_Prison __instance, float _dir)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading || CitizenSyncManager.IsApplyingRemoteCarry) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (_dir != 0f)
+            {
+                CitizenSyncManager.Instance?.SendCitizenCarrySync(7, 777, Mathf.RoundToInt(_dir), __instance.Pos_Tile);
+            }
+        }
+
+        [HarmonyPatch(typeof(Building_Prison), nameof(Building_Prison.BuildingWorkingStop), new Type[] { typeof(bool) })]
+        [HarmonyPostfix]
+        public static void Building_Prison_BuildingWorkingStop_Postfix(Building_Prison __instance)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading || CitizenSyncManager.IsApplyingRemoteCarry) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            CitizenSyncManager.Instance?.SendCitizenCarrySync(8, 777, 0, __instance.Pos_Tile);
         }
 
         [HarmonyPatch(typeof(Building_GraveStone), nameof(Building_GraveStone.Add_DeathCitizen), new Type[] { typeof(int) })]
@@ -801,6 +824,38 @@ namespace RatopiaCoop.Patches
         public static void SetSyncingPlantBlueprint(bool value)
         {
             _isSyncingPlantBlueprint = value;
+        }
+    }
+
+    [HarmonyPatch]
+    public static class BI_MasonryUI_ProductSelect_Guard
+    {
+        static System.Collections.Generic.IEnumerable<MethodBase> TargetMethods()
+        {
+            var t = AccessTools.TypeByName("BI_MasonryUI");
+            if (t == null) yield break;
+            var m = AccessTools.Method(t, "ProductSelect", new[] { typeof(int), typeof(int) });
+            if (m != null) yield return m;
+        }
+
+        [HarmonyPrefix]
+        public static void Prefix(BuildInfoUI __instance, int index)
+        {
+            if (__instance == null || __instance.m_Building == null || __instance.m_Building.m_Info == null) return;
+            var info = __instance.m_Building.m_Info;
+            if (info.Ability == BuildAbility.Atelier ||
+                info.Ability == BuildAbility.Barrack ||
+                info.Ability == BuildAbility.LumberCamp ||
+                info.Ability == BuildAbility.HunterHut ||
+                info.Ability == BuildAbility.TaxOffice)
+            {
+                return;
+            }
+            var list = info.List_Effect3;
+            if (list != null && list.Count > 0 && (__instance.m_Building.m_ProductIndex < 0 || __instance.m_Building.m_ProductIndex >= list.Count))
+            {
+                __instance.m_Building.m_ProductIndex = Mathf.Clamp(index, 0, list.Count - 1);
+            }
         }
     }
 }

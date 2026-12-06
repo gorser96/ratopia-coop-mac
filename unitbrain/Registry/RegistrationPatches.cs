@@ -89,10 +89,29 @@ namespace RatopiaUnitBrain.Registry
             if (__instance == null) return;
             UnitRegistry.Instance.RegisterAnimal(__instance);
         }
+    }
 
-        [HarmonyPatch(typeof(GameEnemy), nameof(GameEnemy.DeathCheck), new Type[] { typeof(int) })]
+    [HarmonyPatch]
+    public static class GameEnemy_DeathCheck_AllSubclasses_Patch
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var sig = new Type[] { typeof(int) };
+            foreach (var type in typeof(GameUnit).Assembly.GetTypes())
+            {
+                if (typeof(GameEnemy).IsAssignableFrom(type))
+                {
+                    var m = type.GetMethod(nameof(GameEnemy.DeathCheck),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) yield return m;
+                }
+            }
+        }
+
         [HarmonyPostfix]
-        public static void GameEnemy_DeathCheck_Postfix(GameEnemy __instance)
+        public static void Postfix(GameEnemy __instance)
         {
             if (__instance == null) return;
             if (__instance.m_CharState == CharState.Death)

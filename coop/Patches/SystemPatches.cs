@@ -297,12 +297,14 @@ namespace RatopiaCoop.Patches
         #endregion
 
         #region Weather Simulation (Host-Authoritative)
+        public static bool IsApplyingRemoteWeather { get; set; }
+
         [HarmonyPatch(typeof(WeatherMgr), "SeasonState_Update")]
         [HarmonyPrefix]
         public static bool WeatherMgr_SeasonState_Update_Prefix()
         {
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
-            if (CoopNetManager.Instance.IsClient) return false;
+            if (CoopNetManager.Instance.IsClient) return IsApplyingRemoteWeather || SaveTransferManager.IsWorldLoading;
             return true;
         }
 
@@ -311,8 +313,30 @@ namespace RatopiaCoop.Patches
         public static bool WeatherMgr_ChangeWeatherState_Prefix()
         {
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
-            if (CoopNetManager.Instance.IsClient) return false;
+            if (CoopNetManager.Instance.IsClient) return IsApplyingRemoteWeather || SaveTransferManager.IsWorldLoading;
             return true;
+        }
+
+        [HarmonyPatch(typeof(WeatherMgr), "ChangeWeatherState")]
+        [HarmonyPostfix]
+        public static void WeatherMgr_ChangeWeatherState_Postfix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            if (CoopNetManager.Instance.IsHost && !SaveTransferManager.IsWorldLoading)
+            {
+                WorldSyncManager.Instance?.NotifyWeatherChanged();
+            }
+        }
+
+        [HarmonyPatch(typeof(DarkCloud), "DarkCloudOn")]
+        [HarmonyPostfix]
+        public static void DarkCloud_DarkCloudOn_Postfix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            if (CoopNetManager.Instance.IsHost && !SaveTransferManager.IsWorldLoading)
+            {
+                WorldSyncManager.Instance?.NotifyWeatherChanged();
+            }
         }
         #endregion
 
@@ -777,5 +801,45 @@ namespace RatopiaCoop.Patches
             EnsureNestedUiPauseFlag(__instance, _invRewardUiIsPauseField, midUi);
         }
         #endregion
+    }
+
+    [HarmonyPatch]
+    public static class SystemMgr_DayChange_Safety_Patch
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<MethodBase> TargetMethods()
+        {
+            var m = AccessTools.Method(typeof(SystemMgr), "ProcessDayChange")
+                 ?? AccessTools.Method(typeof(SystemMgr), "Update");
+            if (m != null) yield return m;
+        }
+
+        [HarmonyPrefix]
+        public static void Prefix()
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+            var list = GameMgr.Instance?._AnimalMgr?.List_Animal;
+            if (list == null) return;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                var a = list[i];
+                if (a == null || a.m_Info == null)
+                {
+                    list.RemoveAt(i);
+                }
+            }
+        }
+
+        [HarmonyFinalizer]
+        public static System.Exception? Finalizer(System.Exception? __exception, MethodBase __originalMethod)
+        {
+            if (__exception != null && __originalMethod != null && __originalMethod.Name == "ProcessDayChange" &&
+                CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected)
+            {
+                Plugin.Log.LogWarning($"[SystemPatches] Suppressed ProcessDayChange exception in Co-op: {__exception.Message}");
+                return null;
+            }
+            return __exception;
+        }
     }
 }

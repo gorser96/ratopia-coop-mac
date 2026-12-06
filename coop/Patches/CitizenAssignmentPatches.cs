@@ -136,5 +136,14 @@ namespace RatopiaCoop.Patches
             if (!__state || !IsConnectedCoop || !CoopNetManager.Instance.IsHost || __instance == null) return;
             WorldSyncManager.Instance?.SendCitizenAssignment(__instance.m_ID, op: 3, null, 0);
         }
+
+        [HarmonyPatch(typeof(BuildInfoUI), nameof(BuildInfoUI.UnitUnBatch))]
+        [HarmonyPostfix]
+        public static void BuildInfoUI_UnitUnBatch_Postfix(BuildInfoUI __instance)
+        {
+            if (!IsConnectedCoop || !CoopNetManager.Instance.IsHost || __instance == null || __instance.m_Building == null) return;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingCitizenAssignment) return;
+            WorldSyncManager.Instance?.SendCitizenAssignment(0, op: 1, __instance.m_Building, 0);
+        }
     }
 }

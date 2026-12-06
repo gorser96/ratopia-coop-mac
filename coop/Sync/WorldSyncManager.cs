@@ -70,6 +70,7 @@ namespace RatopiaCoop.Sync
             public short MilitaryIndex;
             public short ProductType;
             public byte Variation;
+            public int MasterId;
 
             public static BuildingStateSignature FromBuilding(Building b)
             {
@@ -87,7 +88,8 @@ namespace RatopiaCoop.Sync
                     RecipeNum = (short)b.m_RecipeNum,
                     MilitaryIndex = (short)b.m_MilitaryIndex,
                     ProductType = (short)b.m_ProductType,
-                    Variation = (byte)Mathf.Clamp(b.m_VariationNum, 0, 255)
+                    Variation = (byte)Mathf.Clamp(b.m_VariationNum, 0, 255),
+                    MasterId = b.m_Master != null ? b.m_Master.m_ID : 0
                 };
             }
 
@@ -105,7 +107,8 @@ namespace RatopiaCoop.Sync
                        RecipeNum == other.RecipeNum &&
                        MilitaryIndex == other.MilitaryIndex &&
                        ProductType == other.ProductType &&
-                       Variation == other.Variation;
+                       Variation == other.Variation &&
+                       MasterId == other.MasterId;
             }
         }
 
@@ -363,6 +366,14 @@ namespace RatopiaCoop.Sync
             CoopNetManager.Instance.SendPacket(PacketType.CitizenAssignment, writer, DeliveryMethod.ReliableOrdered);
         }
 
+        public void NotifyWeatherChanged()
+        {
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost && !SaveTransferManager.IsWorldLoading)
+            {
+                SendTimeSync();
+            }
+        }
+
         private void SendTimeSync()
         {
             if (GameMgr.Instance == null || GameMgr.Instance._SysMgr == null) return;
@@ -376,6 +387,7 @@ namespace RatopiaCoop.Sync
             writer.Put(weather != null ? (int)weather.m_SeasonState : 0);
             writer.Put(sys.IsGamePause());
             writer.Put(Time.timeScale);
+            writer.Put((byte)(weather != null ? weather.m_WeatherState : WeatherState.Sunny));
 
             CoopNetManager.Instance.SendPacket(PacketType.TimeSync, writer, DeliveryMethod.ReliableOrdered);
         }
@@ -510,8 +522,9 @@ namespace RatopiaCoop.Sync
                         int season = reader.GetInt();
                         bool isPaused = reader.GetBool();
                         float timeScale = reader.GetFloat();
+                        byte weatherStateByte = reader.AvailableBytes >= 1 ? reader.GetByte() : (byte)WeatherState.Sunny;
 
-                        ApplyRemoteTime(day, hour, min, season);
+                        ApplyRemoteTime(day, hour, min, season, weatherStateByte);
                         SystemPatches.ApplyNetworkPause(isPaused, timeScale);
                     }
                     break;
@@ -630,7 +643,8 @@ namespace RatopiaCoop.Sync
                     {
                         int x = reader.GetInt();
                         int y = reader.GetInt();
-                        HandleClientHarvestRequest(x, y);
+                        bool isDestroy = reader.AvailableBytes >= 1 && reader.GetBool();
+                        HandleClientHarvestRequest(x, y, isDestroy);
                     }
                     break;
                 }
@@ -1576,7 +1590,7 @@ namespace RatopiaCoop.Sync
         }
 
         // BUG FIX #8: Improved time synchronization with drift correction
-        private void ApplyRemoteTime(int day, int hour, int min, int season)
+        private void ApplyRemoteTime(int day, int hour, int min, int season, byte weatherStateByte)
         {
             if (GameMgr.Instance == null || GameMgr.Instance._SysMgr == null) return;
 
@@ -1607,13 +1621,153 @@ namespace RatopiaCoop.Sync
                 }
             }
 
-            // Synchronize season from host
+            // Synchronize season and weather from host
             var weather = GameMgr.Instance._WeatherMgr;
-            if (weather != null && (int)weather.m_SeasonState != season)
+            if (weather != null)
             {
-                weather.m_SeasonState = (SeasonState)season;
-                sys.m_WorldWatch?.SeasonUpdate();
+                try
+                {
+                    SystemPatches.IsApplyingRemoteWeather = true;
+                    if (season > 0 && (int)weather.m_SeasonState != season)
+                    {
+                        if (season - 1 >= 0 && weather.Arr_YearOfWeather != null)
+                        {
+                            int dayIdx = day % Mathf.Max(1, weather.Arr_YearOfWeather.Length);
+                            weather.Arr_YearOfWeather[dayIdx] = (SeasonState)season;
+                        }
+                        weather.SeasonState_Update(_skip: false, _check: true);
+                        weather.m_SeasonState = (SeasonState)season;
+                        sys.m_WorldWatch?.SeasonUpdate();
+                    }
+
+                    WeatherState targetWeather = System.Enum.IsDefined(typeof(WeatherState), (int)weatherStateByte)
+                        ? (WeatherState)weatherStateByte
+                        : WeatherState.Sunny;
+                    if (weather.m_WeatherState != targetWeather)
+                    {
+                        ApplyRemoteWeatherState(weather, targetWeather);
+                    }
+                }
+                finally
+                {
+                    SystemPatches.IsApplyingRemoteWeather = false;
+                }
             }
+        }
+
+        private static void ApplyRemoteWeatherState(WeatherMgr weather, WeatherState targetWeather)
+        {
+            WeatherState prev = weather.m_WeatherState;
+            weather.ChangeWeatherState(targetWeather);
+            UpdateClientDarkCloudVisuals(weather, targetWeather);
+
+            if (!SaveTransferManager.IsWorldLoading && prev != targetWeather)
+            {
+                ShowWeatherChangeNotification(targetWeather);
+            }
+        }
+
+        private static void UpdateClientDarkCloudVisuals(WeatherMgr weather, WeatherState targetWeather)
+        {
+            var dc = weather.m_DarkCloud;
+            if (dc == null) return;
+
+            var t = HarmonyLib.Traverse.Create(dc);
+            var objClouds = t.Field<GameObject>("Obj_Clouds").Value;
+            var objRain = t.Field<GameObject>("Obj_Rain").Value;
+            var objStormRain = t.Field<GameObject>("Obj_StormRain").Value;
+            var objSnowing = t.Field<GameObject>("Obj_Snowing").Value;
+            var objSwarm = t.Field<GameObject>("Obj_Swarm").Value;
+
+            if (dc._corhandle.IsRunning)
+            {
+                MEC.Timing.KillCoroutines(dc._corhandle);
+            }
+
+            if (targetWeather == WeatherState.Sunny)
+            {
+                CasselGames.Audio.AudioController.StopENVEffectSequenceAfterDefault();
+                if (objRain != null) objRain.SetActive(false);
+                if (objSnowing != null) objSnowing.SetActive(false);
+                if (objClouds != null) objClouds.SetActive(false);
+                if (objStormRain != null) objStormRain.SetActive(false);
+                if (objSwarm != null) objSwarm.SetActive(false);
+                if (dc.Obj_StormEffect != null) dc.Obj_StormEffect.SetActive(false);
+                if (dc.Obj_DroughtEffect != null) dc.Obj_DroughtEffect.SetActive(false);
+                if (dc.Obj_Blizzard != null) dc.Obj_Blizzard.SetActive(false);
+                dc.gameObject.SetActive(false);
+                return;
+            }
+
+            dc.gameObject.SetActive(true);
+            if (objRain != null) objRain.SetActive(false);
+            if (objSnowing != null) objSnowing.SetActive(false);
+            if (objClouds != null) objClouds.SetActive(false);
+            if (objStormRain != null) objStormRain.SetActive(false);
+            if (objSwarm != null) objSwarm.SetActive(false);
+            if (dc.Obj_StormEffect != null) dc.Obj_StormEffect.SetActive(false);
+            if (dc.Obj_DroughtEffect != null) dc.Obj_DroughtEffect.SetActive(false);
+            if (dc.Obj_Blizzard != null) dc.Obj_Blizzard.SetActive(false);
+
+            var qPos = QueenSyncManager.Instance?.LocalCharacter != null
+                ? QueenSyncManager.Instance.LocalCharacter.Tf.position
+                : (GameMgr.Instance?._T_UnitMgr?.m_Queen != null ? GameMgr.Instance._T_UnitMgr.m_Queen.Tf.position : Vector3.zero);
+            dc.transform.position = new Vector3(qPos.x, 250f, 0f);
+
+            switch (targetWeather)
+            {
+                case WeatherState.Rainy:
+                    if (objClouds != null) objClouds.SetActive(true);
+                    if (objRain != null) objRain.SetActive(true);
+                    break;
+                case WeatherState.Snowing:
+                    if (objClouds != null) objClouds.SetActive(true);
+                    if (objSnowing != null) objSnowing.SetActive(true);
+                    break;
+                case WeatherState.Storm:
+                    weather.m_CamEffect?.WeatherEffectSet(targetWeather);
+                    if (objClouds != null) objClouds.SetActive(true);
+                    if (objStormRain != null) objStormRain.SetActive(true);
+                    if (dc.Obj_StormEffect != null) dc.Obj_StormEffect.SetActive(true);
+                    CasselGames.Audio.AudioController.PlayENVEffectSequence("ENV_HeavyRain", CasselGames.Audio.TypeAudioCurve.Linear, 1f, 2f);
+                    break;
+                case WeatherState.Blizzard:
+                    weather.m_CamEffect?.WeatherEffectSet(targetWeather);
+                    if (dc.Obj_Blizzard != null) dc.Obj_Blizzard.SetActive(true);
+                    CasselGames.Audio.AudioController.PlayENVEffectSequence("ENV_Blizard", CasselGames.Audio.TypeAudioCurve.Linear, 1f, 2f);
+                    break;
+                case WeatherState.Drought:
+                    weather.m_CamEffect?.WeatherEffectSet(targetWeather);
+                    if (dc.Obj_DroughtEffect != null) dc.Obj_DroughtEffect.SetActive(true);
+                    CasselGames.Audio.AudioController.PlayENVEffectSequence("ENV_Drought", CasselGames.Audio.TypeAudioCurve.Linear, 1f, 2f);
+                    break;
+                case WeatherState.Swarm:
+                    weather.m_CamEffect?.WeatherEffectSet(targetWeather);
+                    if (objSwarm != null)
+                    {
+                        objSwarm.SetActive(true);
+                        objSwarm.transform.position = new Vector3(qPos.x - 18f, qPos.y, 0f);
+                    }
+                    CasselGames.Audio.AudioController.PlayENVEffectSequence("ENV_Drought", CasselGames.Audio.TypeAudioCurve.Linear, 1f, 2f);
+                    break;
+            }
+        }
+
+        private static void ShowWeatherChangeNotification(WeatherState weatherState)
+        {
+            var alarm = GameMgr.Instance?._CenterAlarmUI;
+            if (alarm == null) return;
+
+            string loc = I2.Loc.LocalizationManager.GetTranslation($"Word/{weatherState}");
+            if (string.IsNullOrEmpty(loc))
+                loc = I2.Loc.LocalizationManager.GetTranslation($"Weather/{weatherState}");
+            if (string.IsNullOrEmpty(loc))
+                loc = weatherState.ToString();
+
+            Color col = (weatherState == WeatherState.Storm || weatherState == WeatherState.Blizzard || weatherState == WeatherState.Drought || weatherState == WeatherState.Swarm)
+                ? new Color(1f, 0.55f, 0.25f)
+                : (weatherState == WeatherState.Sunny ? Color.white : new Color(0.65f, 0.85f, 1f));
+            alarm.CenterAlarmCustomSet($"Weather: {loc}", col);
         }
 
         public void SendWorldObjectUpdate(int x, int y, byte level, bool isDestroyed, short tileType)
@@ -2246,6 +2400,16 @@ namespace RatopiaCoop.Sync
                 {
                     GameMgr.Instance?._EcoMgr?.Country_GetGold_Other(arg2 == 1 ? "SkillActive" : "TunnelUsed", -cost);
                 }
+                if (arg2 == 1 && bld.m_Info?.Ability == BuildAbility.SkillTotem && QueenSyncManager.Instance?.Player2Worker != null)
+                {
+                    int pIdx = (int)bld.m_Info.EffectValue1_Num;
+                    int aIdx = (int)bld.m_Info.EffectValue2_Num;
+                    if (pIdx > 0 || aIdx > 0)
+                    {
+                        QueenSyncManager.Instance.Player2Worker.SkillEquip(pIdx, aIdx, true);
+                        bld.Building_Update();
+                    }
+                }
             }
             else if (op == 9) // Door option update
             {
@@ -2584,6 +2748,7 @@ namespace RatopiaCoop.Sync
                     writer.Put(sig.MilitaryIndex);
                     writer.Put(sig.ProductType);
                     writer.Put(sig.Variation);
+                    writer.Put(sig.MasterId);
                 }
 
                 CoopNetManager.Instance.SendPacket(PacketType.BuildingBatchSync, writer, DeliveryMethod.ReliableOrdered);
@@ -2623,6 +2788,7 @@ namespace RatopiaCoop.Sync
                     short militaryIndex = reader.GetShort();
                     short productType = reader.GetShort();
                     byte variation = reader.GetByte();
+                    int masterId = reader.AvailableBytes >= 4 ? reader.GetInt() : -1;
 
                     Building? bld = FindBuildingByNameAndPos(name.ToString(), posX, posY);
                     if (bld == null && GameMgr.Instance?._BuildingMgr != null)
@@ -2714,6 +2880,47 @@ namespace RatopiaCoop.Sync
                                 BuildingPatches.SanitizeMasonryState(masonryInfo);
                             }
                             bld.m_BuildInfoUI.InfoUpdate();
+                        }
+                    }
+
+                    if (masterId >= 0)
+                    {
+                        int localMasterId = bld.m_Master != null ? bld.m_Master.m_ID : 0;
+                        if (localMasterId != masterId)
+                        {
+                            try
+                            {
+                                IsApplyingCitizenAssignment = true;
+                                if (masterId == 0)
+                                {
+                                    if (bld.m_Master != null)
+                                    {
+                                        bld.m_Master.JobFire();
+                                    }
+                                    bld.m_BuildInfoUI?.UnitUnBatch();
+                                }
+                                else
+                                {
+                                    var cit = GameMgr.Instance?._T_UnitMgr?.FindCitizen(masterId);
+                                    if (cit != null)
+                                    {
+                                        if (bld.m_Master != null && bld.m_Master != cit)
+                                        {
+                                            bld.m_Master.JobFire();
+                                        }
+                                        if (cit.m_Job != null && cit.m_Job != bld)
+                                        {
+                                            cit.JobFire();
+                                        }
+                                        cit.JobSet(bld);
+                                        bld.m_BuildInfoUI?.InfoUpdate();
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                IsApplyingCitizenAssignment = false;
+                            }
                         }
                     }
                 }
@@ -3158,7 +3365,7 @@ namespace RatopiaCoop.Sync
             else if (master.m_BuildInfoUI is GraveInfo grFallback && grFallback.m_BP_Plant == bp) grFallback.m_BP_Plant = null;
         }
 
-        public void SendRequestHarvestWorldObj(int x, int y)
+        public void SendRequestHarvestWorldObj(int x, int y, bool isDestroy = false)
         {
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
             if (SaveTransferManager.IsWorldLoading) return;
@@ -3166,16 +3373,24 @@ namespace RatopiaCoop.Sync
             NetDataWriter writer = new NetDataWriter();
             writer.Put(x);
             writer.Put(y);
+            writer.Put(isDestroy);
             CoopNetManager.Instance.SendPacket(PacketType.RequestHarvestWorldObj, writer, DeliveryMethod.ReliableOrdered);
         }
 
-        private void HandleClientHarvestRequest(int x, int y)
+        private void HandleClientHarvestRequest(int x, int y, bool isDestroy)
         {
             WorldObject? obj = FindWorldObjectAt(x, y);
-            if (obj != null && !obj.m_Gatherd && obj.m_Level > 0)
+            if (obj != null && !obj.m_Gatherd && obj.m_Level >= 0)
             {
                 GameUnit harvester = QueenSyncManager.Instance?.RemoteQueen ?? (GameUnit)GameMgr.Instance._T_UnitMgr.m_Queen;
-                obj.Interaction(harvester);
+                if (isDestroy)
+                {
+                    obj.DestroyObj(true, true, harvester);
+                }
+                else
+                {
+                    obj.Interaction(harvester);
+                }
             }
         }
 

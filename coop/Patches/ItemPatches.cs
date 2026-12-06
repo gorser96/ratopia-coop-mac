@@ -230,6 +230,10 @@ namespace RatopiaCoop.Patches
                     (queen.List_Gathering[0].m_Type == TileType.A_Citizen || queen.List_Gathering[0].m_Type == TileType.GBot))
                 {
                     CitizenSyncManager.RecordLocalCarryDrop(queen.m_GatherUnitIndex);
+                    if (IsHandingCarryToBuilding(queen))
+                    {
+                        return;
+                    }
                     Vector2 dropPos = queen.Tf != null ? (Vector2)queen.Tf.position : Vector2.zero;
                     if (CoopNetManager.Instance.IsClient)
                     {
@@ -249,6 +253,41 @@ namespace RatopiaCoop.Patches
                     ItemSyncManager.Instance?.SendRequestDrop(kv.Key, kv.Value, queen.Tf != null ? queen.Tf.position : queen.transform.position);
                 }
             }
+        }
+
+        private static bool IsHandingCarryToBuilding(T_Queen queen)
+        {
+            var bld = queen.m_CheckBox?.m_Building;
+            if (bld == null || bld.m_Info == null) return false;
+            var ab = bld.m_Info.Ability;
+            var um = GameMgr.Instance?._T_UnitMgr;
+            if (um == null) return false;
+
+            if (ab == BuildAbility.RatronStation)
+            {
+                var gbot = um.FindGBot(queen.m_GatherUnitIndex);
+                return gbot != null && gbot.m_CharState == CharState.Injury && bld.m_BuildInfoUI != null && bld.m_BuildInfoUI.IsGuestReady();
+            }
+            if (ab == BuildAbility.Canopy)
+            {
+                var cit = um.FindCitizen(queen.m_GatherUnitIndex);
+                return cit != null && cit.m_CharState == CharState.Injury && bld.IsFunctionOK();
+            }
+            if (ab == BuildAbility.House)
+            {
+                var cit = um.FindCitizen(queen.m_GatherUnitIndex);
+                return cit != null && cit.m_CharState == CharState.Injury && bld.m_BuildInfoUI != null && bld.m_BuildInfoUI.IsGuestReady();
+            }
+            if (ab == BuildAbility.GraveStone || ab == BuildAbility.Gravegarden)
+            {
+                return um.FindDeathCitizen(queen.m_GatherUnitIndex) != null && bld.IsFunctionOK();
+            }
+            if (bld.m_Info.Name == BuildingName.Prison && bld is Building_Prison prison)
+            {
+                var cit = um.FindCitizen(queen.m_GatherUnitIndex);
+                return cit != null && prison.IsFunction2OK() && prison.CanI_Imprison(cit);
+            }
+            return false;
         }
 
         internal static Dictionary<TileType, int> CountGatheringByType(List<TileSt_Info>? list)

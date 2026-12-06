@@ -339,11 +339,6 @@ namespace RatopiaCoop.Sync
                     ? hostQueen.m_QueenCharacterInfo
                     : null;
             }
-
-            if (hostQueen != null && hostQueen.m_PassiveSkill != null)
-            {
-                worker.m_PassiveSkill = hostQueen.m_PassiveSkill;
-            }
         }
 
         public static void EnsureQueenAtkBox(T_Queen? queen)
@@ -360,6 +355,22 @@ namespace RatopiaCoop.Sync
                 }
             }
             catch { }
+        }
+
+        private static bool HasVisibleWeaponAttachment(T_Queen? queen)
+        {
+            if (queen == null || queen.m_Spine == null || queen.m_Spine.skeleton == null) return false;
+            try
+            {
+                var skel = queen.m_Spine.skeleton;
+                return (skel.FindSlot("weapon_L")?.Attachment != null) ||
+                       (skel.FindSlot("Weapon")?.Attachment != null) ||
+                       (skel.FindSlot("weapon")?.Attachment != null);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static void RebindQueenSpineEvents(T_Queen? queen)
@@ -1085,11 +1096,26 @@ namespace RatopiaCoop.Sync
                 if (RemoteCharacter != null)
                 {
                     RemoteCharacter.m_CurHP = curHp;
+                    bool wasWeaponOn = RemoteCharacter.m_WeaponOn;
 
-                    // Sync equipped weapon visually
-                    if (Enum.TryParse<WeaponName>(weaponNameStr, out var wName) && RemoteCharacter.m_WeaponName != wName)
+                    if (weaponOn)
                     {
-                        RemoteCharacter.WeaponUpdate(wName, RemoteCharacter.m_SheidName);
+                        if (Enum.TryParse<WeaponName>(weaponNameStr, out var wName) && (!wasWeaponOn || RemoteCharacter.m_WeaponName != wName))
+                        {
+                            RemoteCharacter.WeaponUpdate(wName, RemoteCharacter.m_SheidName);
+                        }
+                    }
+                    else
+                    {
+                        bool nameChanged = Enum.TryParse<WeaponName>(weaponNameStr, out var wName) && RemoteCharacter.m_WeaponName != wName;
+                        if (nameChanged)
+                        {
+                            RemoteCharacter.m_WeaponName = wName;
+                        }
+                        if (wasWeaponOn || nameChanged || HasVisibleWeaponAttachment(RemoteCharacter))
+                        {
+                            RemoteCharacter.RemoveWeapon();
+                        }
                     }
                 }
 

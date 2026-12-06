@@ -35,6 +35,11 @@ namespace RatopiaCoop.Patches
                 {
                     _isSyncingResearch = false;
                 }
+
+                if (CoopNetManager.Instance.IsHost)
+                {
+                    EconomySyncManager.Instance?.ForceSyncResearchQueues();
+                }
             }
         }
 
@@ -72,6 +77,15 @@ namespace RatopiaCoop.Patches
             return list.Find(x => x != null && x.Index == index &&
                 (category < 0 || x.Category == category) &&
                 (name1 < 0 || x.Tech_Name1 == name1));
+        }
+
+        [HarmonyPatch(typeof(ProsRewardUI), nameof(ProsRewardUI.ApplyRewardInfo), typeof(ProsRewardInfo), typeof(bool))]
+        [HarmonyPostfix]
+        public static void ProsRewardUI_ApplyRewardInfo_Postfix(bool _loading)
+        {
+            if (_loading || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            EconomySyncManager.Instance?.ForceSyncProsRewards();
         }
     }
 }

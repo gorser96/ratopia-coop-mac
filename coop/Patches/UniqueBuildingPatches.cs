@@ -712,9 +712,177 @@ namespace RatopiaCoop.Patches
 
         [HarmonyPatch(typeof(PolicyUI), nameof(PolicyUI.OpenPolicyUI))]
         [HarmonyPrefix]
-        public static bool PolicyUI_OpenPolicyUI_Prefix()
+        public static void PolicyUI_OpenPolicyUI_Prefix(out bool __state)
         {
-            if (IsConnectedCoop && CoopNetManager.Instance.IsClient)
+            var mid = GameMgr.Instance?._BuildMidUI;
+            __state = mid != null && mid.Obj_Main != null && mid.Obj_Main.activeSelf;
+        }
+
+        [HarmonyPatch(typeof(PolicyUI), nameof(PolicyUI.OpenPolicyUI))]
+        [HarmonyPostfix]
+        public static void PolicyUI_OpenPolicyUI_Postfix(PolicyUI __instance, bool __state)
+        {
+            if (__instance != null && IsConnectedCoop && __state)
+            {
+                // SystemPause_Prefix keeps IsGamePause()==false while BuildMidUI is open,
+                // so preserve m_IsPause=true so PolicyUI.ExitBtn cleanly returns to BuildMidUI
+                // (whose m_OffMgr owns TopLeft/TopRight/BottomRight/BottomLeft/NpcAlarm/CheckBox).
+                Traverse.Create(__instance).Field("m_IsPause").SetValue(true);
+            }
+        }
+
+        [HarmonyPatch(typeof(PolicyUI), nameof(PolicyUI.ExitBtn))]
+        [HarmonyPostfix]
+        public static void PolicyUI_ExitBtn_Postfix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsHost)
+            {
+                EconomySyncManager.Instance?.ForceSyncPolicies();
+            }
+        }
+
+        [HarmonyPatch(typeof(PolicyUI), "OnClosedEvent")]
+        [HarmonyPostfix]
+        public static void PolicyUI_OnClosedEvent_Postfix()
+        {
+            if (!IsConnectedCoop) return;
+            EnsureGameplayHudVisibleIfNoModal();
+        }
+
+        private static void EnsureGameplayHudVisibleIfNoModal()
+        {
+            var gm = GameMgr.Instance;
+            if (gm == null || gm._SysMgr == null) return;
+            var mid = gm._BuildMidUI;
+            var policy = gm._PolicyUI;
+            bool midOpen = mid != null && mid.Obj_Main != null && mid.Obj_Main.activeSelf;
+            bool policyOpen = policy != null && policy.Obj_Main != null && policy.Obj_Main.activeSelf;
+            if (midOpen || policyOpen) return;
+
+            var sys = gm._SysMgr;
+            if (sys.Obj_UICanvas != null) sys.Obj_UICanvas.SetActive(true);
+            if (sys.Obj_UI_TopLeft != null) sys.Obj_UI_TopLeft.SetActive(true);
+            if (sys.Obj_UI_TopRight != null) sys.Obj_UI_TopRight.SetActive(true);
+            if (sys.Obj_UI_BottomRight != null) sys.Obj_UI_BottomRight.SetActive(true);
+            if (sys.Obj_UI_BottomLeft != null) sys.Obj_UI_BottomLeft.SetActive(true);
+            if (gm._NpcAlarmUI != null) gm._NpcAlarmUI.gameObject.SetActive(true);
+            var localQueen = QueenSyncManager.Instance?.LocalCharacter ?? gm._T_UnitMgr?.m_Queen;
+            if (localQueen?.m_CheckBox != null) localQueen.m_CheckBox.gameObject.SetActive(true);
+            CasselGames.Input.InputMgr.Instance?.SetDefaultActionMap();
+        }
+
+        [HarmonyPatch(typeof(PolicyUI), nameof(PolicyUI.TaxExecution), new Type[] { typeof(T_Citizen), typeof(bool) })]
+        [HarmonyPrefix]
+        public static bool PolicyUI_TaxExecution_Prefix(PolicyUI __instance, T_Citizen _unit, bool _effect, ref float __result)
+        {
+            if (!IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
+            if (_unit == null || _unit.List_Tax == null || _unit.List_Tax.Count == 0)
+            {
+                __result = 0f;
+                return false;
+            }
+
+            float sum = _unit.GetAllTaxValue();
+            EconomySyncManager.Instance?.SendRequestTaxCollect(_unit.m_ID, _effect);
+            if (_effect && GameMgr.Instance?._CamMgr != null && GameMgr.Instance._CamMgr.IsInCamera(_unit.Tf.position))
+            {
+                GameMgr.Instance._PoolMgr?.Pool_GetEffect?.GetNextObj()?.GetComponent<GetEffect>()?.GetKindEffect(GetKind.Gold, _unit, -sum, new Vector3(0f, 0.5f, 0f));
+            }
+            _unit.List_Tax.Clear();
+            _unit.NameUpdate();
+            __result = sum;
+            return false;
+        }
+
+        [HarmonyPatch(typeof(PolicyUI), nameof(PolicyUI.TaxRaw_AddBtn), new Type[] { typeof(TaxPreset2DB), typeof(bool) })]
+        [HarmonyPrefix]
+        public static bool PolicyUI_TaxRaw_AddBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(PolicyUI), nameof(PolicyUI.TaxRaw_RemoveBtn), new Type[] { typeof(TaxPreset2DB) })]
+        [HarmonyPrefix]
+        public static bool PolicyUI_TaxRaw_RemoveBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Commercial_SubPannel), nameof(Commercial_SubPannel.ComLaw_AddBtn), new Type[] { typeof(CommercialLaw.CommercialPresetDB), typeof(bool) })]
+        [HarmonyPrefix]
+        public static bool ComLaw_AddBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Commercial_SubPannel), nameof(Commercial_SubPannel.ComLaw_RemoveBtn), new Type[] { typeof(CommercialLaw.CommercialPresetDB) })]
+        [HarmonyPrefix]
+        public static bool ComLaw_RemoveBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Welfare_SubPannel), nameof(Welfare_SubPannel.WelLaw_AddBtn), new Type[] { typeof(WelfareLaw.WelfarePresetDB), typeof(bool) })]
+        [HarmonyPrefix]
+        public static bool WelLaw_AddBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Welfare_SubPannel), nameof(Welfare_SubPannel.WelLaw_RemoveBtn), new Type[] { typeof(WelfareLaw.WelfarePresetDB) })]
+        [HarmonyPrefix]
+        public static bool WelLaw_RemoveBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Labor_SubPannel), nameof(Labor_SubPannel.LaborLaw_AddBtn), new Type[] { typeof(LaborLaw.LaborPresetDB), typeof(bool) })]
+        [HarmonyPrefix]
+        public static bool LaborLaw_AddBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
+            {
+                DenyClientAction("Only Host can manage Laws & Policies.");
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Labor_SubPannel), nameof(Labor_SubPannel.LaborLaw_RemoveBtn), new Type[] { typeof(LaborLaw.LaborPresetDB) })]
+        [HarmonyPrefix]
+        public static bool LaborLaw_RemoveBtn_Prefix()
+        {
+            if (IsConnectedCoop && CoopNetManager.Instance.IsClient && !EconomySyncManager.IsApplyingRemotePolicy)
             {
                 DenyClientAction("Only Host can manage Laws & Policies.");
                 return false;
@@ -873,6 +1041,67 @@ namespace RatopiaCoop.Patches
                 return false;
             }
             return true;
+        }
+    }
+
+    [HarmonyPatch]
+    public static class ClientSkillTotemAndActiveSkillPatches
+    {
+        private static void SwapToLocalQueen(out T_Queen? __state)
+        {
+            __state = null;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            var um = GameMgr.Instance?._T_UnitMgr;
+            var local = QueenSyncManager.Instance?.LocalCharacter;
+            if (um == null || local == null || um.m_Queen == local) return;
+            __state = um.m_Queen;
+            um.m_Queen = local;
+        }
+
+        private static void RestoreQueen(T_Queen? __state)
+        {
+            if (__state == null) return;
+            var um = GameMgr.Instance?._T_UnitMgr;
+            if (um != null)
+            {
+                um.m_Queen = __state;
+            }
+        }
+
+        static System.Collections.Generic.IEnumerable<MethodBase> TargetMethods()
+        {
+            MethodBase? m;
+            if ((m = AccessTools.Method(typeof(Building_SkillTotem), nameof(Building_SkillTotem.BuildingSet))) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(Building_SkillTotem), nameof(Building_SkillTotem.Building_Update))) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(Building_SkillTotem), nameof(Building_SkillTotem.BuildingWorkingStop), new[] { typeof(bool) })) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(Building_SkillTotem), nameof(Building_SkillTotem.BuildingDemolition), new[] { typeof(bool) })) != null) yield return m;
+
+            if ((m = AccessTools.Method(typeof(UI_SkillKey), "SkillActivate")) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(UI_SkillKey), nameof(UI_SkillKey.SkillUse), new[] { typeof(bool) })) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(UI_SkillKey), "SkillEnd")) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(UI_SkillKey), nameof(UI_SkillKey.CoolTimeUpdate))) != null) yield return m;
+            if ((m = AccessTools.Method(typeof(UI_SkillKey), "Update")) != null) yield return m;
+
+            foreach (var nested in typeof(UI_SkillKey).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (nested.Name.Contains("SkillUseC"))
+                {
+                    var moveNext = AccessTools.Method(nested, "MoveNext");
+                    if (moveNext != null) yield return moveNext;
+                }
+            }
+        }
+
+        [HarmonyPrefix]
+        public static void Prefix(out T_Queen? __state)
+        {
+            SwapToLocalQueen(out __state);
+        }
+
+        [HarmonyFinalizer]
+        public static void Finalizer(T_Queen? __state)
+        {
+            RestoreQueen(__state);
         }
     }
 }

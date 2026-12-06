@@ -24,6 +24,9 @@ namespace RatopiaUnitBrain.Data
         public byte DiseaseLevel;
         public byte Cleanliness;
         public byte StateFlags;
+        public float Gold;
+        public byte Grade;
+        public float PendingTax;
 
         public const byte StateFlagDead = 1 << 0;
         public const byte StateFlagRebellion = 1 << 1;
@@ -76,7 +79,10 @@ namespace RatopiaUnitBrain.Data
                 IsInBuilding = false,
                 DiseaseLevel = GetDiseaseLevel(unit),
                 Cleanliness = unit is T_Citizen cit ? (byte)Mathf.Clamp(Mathf.RoundToInt(cit.m_Cleanliness), 0, 100) : (byte)100,
-                StateFlags = GetStateFlags(unit)
+                StateFlags = GetStateFlags(unit),
+                Gold = unit is T_Citizen citGold ? citGold.m_Gold : 0f,
+                Grade = unit is T_Citizen citGrade ? (byte)Mathf.Clamp((int)citGrade.m_Grade, 0, 255) : (byte)0,
+                PendingTax = unit is T_Citizen citTax ? citTax.GetAllTaxValue() : 0f
             };
 
             if (unit.m_Spine != null && unit.m_Spine.skeleton != null)

@@ -439,9 +439,21 @@ namespace RatopiaUnitBrain.Puppeteer
                     return;
                 }
 
+                CharState prevCharState = unit.m_CharState;
                 if (unit.m_CharState != snapshot.CharState && snapshot.CharState != CharState.Death)
                 {
                     unit.SetCharState(snapshot.CharState);
+                }
+
+                if (unit is T_Citizen injuredResetCit && prevCharState == CharState.Injury &&
+                    snapshot.CharState != CharState.Injury && snapshot.CharState != CharState.Death &&
+                    injuredResetCit.m_FilterIndex == 3)
+                {
+                    int activeFilter = GameMgr.Instance?._FilterSelectUI != null ? GameMgr.Instance._FilterSelectUI.m_ActIndex : 0;
+                    if (activeFilter != 3)
+                    {
+                        injuredResetCit.FilterSet(activeFilter);
+                    }
                 }
 
                 if (unit is T_Citizen citizenStatus && snapshot.CharState != CharState.Death)
@@ -498,6 +510,7 @@ namespace RatopiaUnitBrain.Puppeteer
                 if (unit is T_Citizen citizen && snapshot.CharState != CharState.Death)
                 {
                     ApplyDiseaseAndCleanliness(citizen, snapshot.DiseaseLevel, snapshot.Cleanliness);
+                    ApplyCitizenEconomyState(citizen, snapshot.Gold, snapshot.Grade, snapshot.PendingTax);
                 }
             }
             catch (Exception ex)
@@ -603,8 +616,72 @@ namespace RatopiaUnitBrain.Puppeteer
                 {
                     citizen.m_Buff.BuffKill(C_Buff.Criminal);
                     citizen.m_Buff.BuffKill(C_Buff.Criminal_Lv2);
+                    if (citizen.m_CriminalEffect != null)
+                    {
+                        citizen.m_CriminalEffect.DestroyEffect();
+                        citizen.m_CriminalEffect = null;
+                    }
                 }
                 citizen.NameUpdate();
+            }
+        }
+
+        private static void ApplyCitizenEconomyState(T_Citizen citizen, float gold, byte grade, float pendingTax)
+        {
+            if (citizen == null) return;
+            bool changed = Mathf.Abs(citizen.m_Gold - gold) > 0.5f || (byte)citizen.m_Grade != grade;
+            citizen.m_Gold = gold;
+            if (Enum.IsDefined(typeof(CitizenGrade), (int)grade))
+            {
+                citizen.m_Grade = (CitizenGrade)grade;
+            }
+
+            if (citizen.List_Tax == null)
+            {
+                citizen.List_Tax = new List<TaxMileInfo>();
+            }
+            float curTax = citizen.GetAllTaxValue();
+            if (Mathf.Abs(curTax - pendingTax) > 0.5f)
+            {
+                changed = true;
+                citizen.List_Tax.Clear();
+                if (pendingTax > 0.01f)
+                {
+                    string syncId = GameMgr.Instance?._PolicyUI != null && GameMgr.Instance._PolicyUI.List_TaxPresetDB.Count > 0
+                        ? GameMgr.Instance._PolicyUI.List_TaxPresetDB[0].Id
+                        : "coop_tax_sync";
+                    citizen.List_Tax.Add(new TaxMileInfo(syncId, pendingTax));
+                }
+            }
+
+            if (changed)
+            {
+                citizen.NameUpdate();
+            }
+        }
+
+        public void ApplyEnemyDeath(GameEnemy enemy)
+        {
+            if (enemy == null) return;
+            try
+            {
+                IsApplyingRemoteDeath = true;
+                ShutdownAutonomousCoroutines(enemy);
+                StopPuppetWorkGauge(enemy);
+                UnitRegistry.Instance.Unregister(enemy);
+                enemy.m_CurHP = 0f;
+                if (enemy.m_CharState != CharState.Death)
+                {
+                    enemy.DeathCheck(0);
+                }
+            }
+            catch (Exception ex)
+            {
+                UnitBrainPlugin.Log?.LogWarning($"[BrainPuppeteer] ApplyEnemyDeath error on {enemy.name}: {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingRemoteDeath = false;
             }
         }
 
