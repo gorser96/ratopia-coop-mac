@@ -11,7 +11,7 @@ namespace RatopiaCoop.Patches
     public static class ItemPatches
     {
         [ThreadStatic]
-        private static bool _handlingDeliveryInteraction;
+        internal static bool _handlingDeliveryInteraction;
 
         [ThreadStatic]
         private static bool _isInStorageWithdrawUi;
@@ -229,6 +229,7 @@ namespace RatopiaCoop.Patches
                 if (queen.m_GatherUnitIndex != 0 &&
                     (queen.List_Gathering[0].m_Type == TileType.A_Citizen || queen.List_Gathering[0].m_Type == TileType.GBot))
                 {
+                    CitizenSyncManager.RecordLocalCarryDrop(queen.m_GatherUnitIndex);
                     Vector2 dropPos = queen.Tf != null ? (Vector2)queen.Tf.position : Vector2.zero;
                     if (CoopNetManager.Instance.IsClient)
                     {
@@ -250,7 +251,7 @@ namespace RatopiaCoop.Patches
             }
         }
 
-        private static Dictionary<TileType, int> CountGatheringByType(List<TileSt_Info>? list)
+        internal static Dictionary<TileType, int> CountGatheringByType(List<TileSt_Info>? list)
         {
             var counts = new Dictionary<TileType, int>();
             if (list == null) return counts;
@@ -268,94 +269,10 @@ namespace RatopiaCoop.Patches
         }
 
         // =========================================================================
-        // STORAGE & INVENTORY (Building, Building_Storage, StorageUI & QueenCheckBox)
+        // STORAGE & INVENTORY (Building subclasses, StorageUI & QueenCheckBox)
         // =========================================================================
 
-        [HarmonyPatch(typeof(Building_Storage), nameof(Building_Storage.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
-        [HarmonyPrefix]
-        public static void Building_Storage_DeliveryInteraction_Prefix(Building_Storage __instance, GameUnit _unit, out Dictionary<TileType, int>? __state)
-        {
-            __state = null;
-            if (_handlingDeliveryInteraction) return;
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
-
-            if (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter && _unit.List_Gathering != null)
-            {
-                _handlingDeliveryInteraction = true;
-                __state = CountGatheringByType(_unit.List_Gathering);
-            }
-        }
-
-        [HarmonyPatch(typeof(Building_Storage), nameof(Building_Storage.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
-        [HarmonyPostfix]
-        public static void Building_Storage_DeliveryInteraction_Postfix(Building_Storage __instance, GameUnit _unit, bool __result, Dictionary<TileType, int>? __state)
-        {
-            if (__state != null)
-            {
-                _handlingDeliveryInteraction = false;
-            }
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
-
-            if (__result && CoopNetManager.Instance.IsClient && _unit == QueenSyncManager.Instance?.LocalCharacter && __state != null)
-            {
-                SendDepositedDeltas(__instance, _unit, __state);
-            }
-            else if (__result && CoopNetManager.Instance.IsHost && __instance != null)
-            {
-                ItemSyncManager.Instance?.NotifyBuildingInventoryChanged(__instance);
-            }
-        }
-
-        [HarmonyPatch(typeof(Building_Storage), nameof(Building_Storage.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
-        [HarmonyFinalizer]
-        public static void Building_Storage_DeliveryInteraction_Finalizer(Dictionary<TileType, int>? __state)
-        {
-            if (__state != null) _handlingDeliveryInteraction = false;
-        }
-
-        [HarmonyPatch(typeof(Building), nameof(Building.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
-        [HarmonyPrefix]
-        public static void Building_DeliveryInteraction_Prefix(Building __instance, GameUnit _unit, out Dictionary<TileType, int>? __state)
-        {
-            __state = null;
-            if (_handlingDeliveryInteraction) return;
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
-
-            if (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter && _unit.List_Gathering != null)
-            {
-                _handlingDeliveryInteraction = true;
-                __state = CountGatheringByType(_unit.List_Gathering);
-            }
-        }
-
-        [HarmonyPatch(typeof(Building), nameof(Building.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
-        [HarmonyPostfix]
-        public static void Building_DeliveryInteraction_Postfix(Building __instance, GameUnit _unit, bool __result, Dictionary<TileType, int>? __state)
-        {
-            if (__state != null)
-            {
-                _handlingDeliveryInteraction = false;
-            }
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
-
-            if (__result && CoopNetManager.Instance.IsClient && _unit == QueenSyncManager.Instance?.LocalCharacter && __state != null)
-            {
-                SendDepositedDeltas(__instance, _unit, __state);
-            }
-            else if (__result && CoopNetManager.Instance.IsHost && __instance != null)
-            {
-                ItemSyncManager.Instance?.NotifyBuildingInventoryChanged(__instance);
-            }
-        }
-
-        [HarmonyPatch(typeof(Building), nameof(Building.DeliveryInteraction), new Type[] { typeof(GameUnit), typeof(int) })]
-        [HarmonyFinalizer]
-        public static void Building_DeliveryInteraction_Finalizer(Dictionary<TileType, int>? __state)
-        {
-            if (__state != null) _handlingDeliveryInteraction = false;
-        }
-
-        private static void SendDepositedDeltas(Building building, GameUnit unit, Dictionary<TileType, int> before)
+        internal static void SendDepositedDeltas(Building building, GameUnit unit, Dictionary<TileType, int> before)
         {
             if (building == null || unit == null) return;
             Dictionary<TileType, int> after = CountGatheringByType(unit.List_Gathering);
@@ -365,7 +282,7 @@ namespace RatopiaCoop.Patches
                 int diff = kv.Value - rem;
                 if (diff > 0)
                 {
-                    ItemSyncManager.Instance?.SendRequestStorageDeposit(building.m_ID, kv.Key, diff);
+                    ItemSyncManager.Instance?.SendRequestStorageDeposit(building, kv.Key, diff);
                 }
             }
         }
@@ -405,9 +322,10 @@ namespace RatopiaCoop.Patches
                 var storageInfo = trav.Field<BuildInfoUI>("m_StorageInfo").Value;
                 object? selectSlotObj = trav.Field("m_SelectSlot").GetValue();
                 TileSt_Info? tileInfo = selectSlotObj != null ? Traverse.Create(selectSlotObj).Field<TileSt_Info>("m_TileSt_Info").Value : null;
-                if (storageInfo?.m_Building != null && tileInfo != null)
+                Building? ejectTarget = storageInfo?.m_Building ?? OpenStorageBuilding ?? __instance.m_Building_Storage;
+                if (ejectTarget != null && tileInfo != null)
                 {
-                    _pendingEjectBuilding = storageInfo.m_Building;
+                    _pendingEjectBuilding = ejectTarget;
                     _pendingEjectType = tileInfo.m_Type;
                     _pendingEjectTime = Time.unscaledTime;
                 }
@@ -458,7 +376,7 @@ namespace RatopiaCoop.Patches
 
                 if (building != null)
                 {
-                    ItemSyncManager.Instance?.SendRequestStorageWithdraw(building.m_ID, _type, num);
+                    ItemSyncManager.Instance?.SendRequestStorageWithdraw(building, _type, num);
                 }
             }
         }
@@ -492,26 +410,13 @@ namespace RatopiaCoop.Patches
             if (value < 0 && _state == TObjState.Purchase && _pendingEjectBuilding != null && __instance == _pendingEjectBuilding && _type == _pendingEjectType)
             {
                 _pendingEjectBuilding = null;
-                ItemSyncManager.Instance?.SendRequestStorageEject(__instance.m_ID, _type, -value);
+                ItemSyncManager.Instance?.SendRequestStorageEject(__instance, _type, -value);
             }
         }
 
         [HarmonyPatch(typeof(Building), nameof(Building.AddValue), new Type[] { typeof(TileType), typeof(TObjState), typeof(int), typeof(bool) })]
         [HarmonyPostfix]
         public static void Building_AddValue_Postfix(Building __instance, bool __result)
-        {
-            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
-            if (ItemSyncManager.IsApplyingRemoteStorage || SaveTransferManager.IsWorldLoading) return;
-
-            if (__result && __instance != null)
-            {
-                ItemSyncManager.Instance?.NotifyBuildingInventoryChanged(__instance);
-            }
-        }
-
-        [HarmonyPatch(typeof(Building), nameof(Building.RemoveValue), new Type[] { typeof(TileType), typeof(int) })]
-        [HarmonyPostfix]
-        public static void Building_RemoveValue_Postfix(Building __instance, bool __result)
         {
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
             if (ItemSyncManager.IsApplyingRemoteStorage || SaveTransferManager.IsWorldLoading) return;
@@ -590,6 +495,109 @@ namespace RatopiaCoop.Patches
                 {
                     WorldSyncManager.Instance?.SendPlantBlueprintDeposit(pos, kv.Key, diff);
                 }
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    public static class BuildingDeliveryInteractionPatches
+    {
+        [HarmonyTargetMethods]
+        public static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new List<System.Reflection.MethodBase>();
+            var baseType = typeof(Building);
+            var sig = new[] { typeof(GameUnit), typeof(int) };
+            var baseMethod = AccessTools.Method(baseType, nameof(Building.DeliveryInteraction), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(Building.DeliveryInteraction),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPrefix]
+        public static void Prefix(Building __instance, GameUnit _unit, out Dictionary<TileType, int>? __state)
+        {
+            __state = null;
+            if (ItemPatches._handlingDeliveryInteraction) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+
+            if (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter && _unit.List_Gathering != null)
+            {
+                ItemPatches._handlingDeliveryInteraction = true;
+                __state = ItemPatches.CountGatheringByType(_unit.List_Gathering);
+            }
+        }
+
+        [HarmonyPostfix]
+        public static void Postfix(Building __instance, GameUnit _unit, bool __result, Dictionary<TileType, int>? __state)
+        {
+            if (__state != null)
+            {
+                ItemPatches._handlingDeliveryInteraction = false;
+            }
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+
+            if (__result && CoopNetManager.Instance.IsClient && _unit == QueenSyncManager.Instance?.LocalCharacter && __state != null)
+            {
+                ItemPatches.SendDepositedDeltas(__instance, _unit, __state);
+            }
+            else if (__result && CoopNetManager.Instance.IsHost && __instance != null)
+            {
+                ItemSyncManager.Instance?.NotifyBuildingInventoryChanged(__instance);
+            }
+        }
+
+        [HarmonyFinalizer]
+        public static void Finalizer(Dictionary<TileType, int>? __state)
+        {
+            if (__state != null) ItemPatches._handlingDeliveryInteraction = false;
+        }
+    }
+
+    [HarmonyPatch]
+    public static class BuildingRemoveValuePatches
+    {
+        [HarmonyTargetMethods]
+        public static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new List<System.Reflection.MethodBase>();
+            var baseType = typeof(Building);
+            var sig = new[] { typeof(TileType), typeof(int) };
+            var baseMethod = AccessTools.Method(baseType, nameof(Building.RemoveValue), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(Building.RemoveValue),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPostfix]
+        public static void Postfix(Building __instance, bool __result)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (ItemSyncManager.IsApplyingRemoteStorage || SaveTransferManager.IsWorldLoading) return;
+
+            if (__result && __instance != null)
+            {
+                ItemSyncManager.Instance?.NotifyBuildingInventoryChanged(__instance);
             }
         }
     }

@@ -678,35 +678,111 @@ namespace RatopiaCoop.Sync
 
         private void FlushDirtyBuildings()
         {
-            if (GameMgr.Instance?._BuildingMgr?.List_Building == null) return;
-            var allBuildings = GameMgr.Instance._BuildingMgr.List_Building;
+            var bMgr = GameMgr.Instance?._BuildingMgr;
+            if (bMgr == null) return;
 
+            var sent = new HashSet<Building>();
             foreach (int bId in _dirtyBuildings)
             {
-                for (int i = 0; i < allBuildings.Count; i++)
+                Building? found = FindBuildingByIdOnly(bMgr, bId);
+                if (found != null && sent.Add(found))
                 {
-                    var b = allBuildings[i];
-                    if (b != null && b.m_ID == bId)
-                    {
-                        SendBuildingInventory(b);
-                        break;
-                    }
+                    SendBuildingInventory(found);
                 }
             }
             _dirtyBuildings.Clear();
         }
 
+        private static Building? FindBuildingByIdOnly(BuildingMgr bMgr, int bId)
+        {
+            if (bMgr.List_Storage != null)
+            {
+                for (int i = 0; i < bMgr.List_Storage.Count; i++)
+                {
+                    var s = bMgr.List_Storage[i];
+                    if (s != null && s.m_ID == bId) return s;
+                }
+            }
+            if (bMgr.List_Building != null)
+            {
+                for (int i = 0; i < bMgr.List_Building.Count; i++)
+                {
+                    var b = bMgr.List_Building[i];
+                    if (b != null && b.m_ID == bId) return b;
+                }
+            }
+            return null;
+        }
+
+        private static Building? FindStorageBuilding(int buildingId, float posX, float posY, bool hasPos, short buildingNameRaw)
+        {
+            var bMgr = GameMgr.Instance?._BuildingMgr;
+            if (bMgr == null) return null;
+
+            if (!hasPos)
+            {
+                return FindBuildingByIdOnly(bMgr, buildingId);
+            }
+
+            Vector2 target = new Vector2(posX, posY);
+            Building? best = null;
+            float bestScore = float.MaxValue;
+
+            void Scan(System.Collections.IList? list, bool preferStorage)
+            {
+                if (list == null) return;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i] is not Building b || b == null) continue;
+                    float distSq = (b.Pos_Tile - target).sqrMagnitude;
+                    if (distSq > 0.09f) continue;
+
+                    short curName = b.m_Info != null ? (short)b.m_Info.Name : (short)0;
+                    if (buildingNameRaw != 0 && curName != buildingNameRaw) continue;
+
+                    bool isStorage = preferStorage || b is Building_Storage || b.m_Info?.Ability == BuildAbility.Store;
+                    float score = distSq + (isStorage ? 0f : 10f);
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = b;
+                    }
+                }
+            }
+
+            Scan(bMgr.List_Storage, true);
+            Scan(bMgr.List_Building, false);
+            return best;
+        }
+
         private void BroadcastAllStorageBuildings()
         {
-            if (GameMgr.Instance?._BuildingMgr?.List_Storage == null) return;
-            var storages = GameMgr.Instance._BuildingMgr.List_Storage;
+            var bMgr = GameMgr.Instance?._BuildingMgr;
+            if (bMgr == null) return;
 
-            for (int i = 0; i < storages.Count; i++)
+            var sent = new HashSet<Building>();
+            if (bMgr.List_Storage != null)
             {
-                var s = storages[i];
-                if (s != null && s.m_BuildState == BuildState.Basic)
+                for (int i = 0; i < bMgr.List_Storage.Count; i++)
                 {
-                    SendBuildingInventory(s);
+                    var s = bMgr.List_Storage[i];
+                    if (s != null && s.m_BuildState == BuildState.Basic && sent.Add(s))
+                    {
+                        SendBuildingInventory(s);
+                    }
+                }
+            }
+            if (bMgr.List_Building != null)
+            {
+                for (int i = 0; i < bMgr.List_Building.Count; i++)
+                {
+                    var b = bMgr.List_Building[i];
+                    if (b != null && b.m_BuildState == BuildState.Basic &&
+                        (b is Building_Storage || b.m_Info?.Ability == BuildAbility.Store) &&
+                        sent.Add(b))
+                    {
+                        SendBuildingInventory(b);
+                    }
                 }
             }
         }
@@ -737,17 +813,25 @@ namespace RatopiaCoop.Sync
                 }
             }
 
+            writer.Put(building.Pos_Tile.x);
+            writer.Put(building.Pos_Tile.y);
+            writer.Put(building.m_Info != null ? (short)building.m_Info.Name : (short)0);
+
             CoopNetManager.Instance.SendPacket(PacketType.BuildingInventorySync, writer, DeliveryMethod.ReliableOrdered);
         }
 
-        public void SendRequestStorageDeposit(int buildingId, TileType type, int count)
+        public void SendRequestStorageDeposit(Building building, TileType type, int count)
         {
+            if (building == null) return;
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
 
             NetDataWriter writer = new NetDataWriter();
-            writer.Put(buildingId);
+            writer.Put(building.m_ID);
             writer.Put((short)type);
             writer.Put(count);
+            writer.Put(building.Pos_Tile.x);
+            writer.Put(building.Pos_Tile.y);
+            writer.Put(building.m_Info != null ? (short)building.m_Info.Name : (short)0);
 
             CoopNetManager.Instance.SendPacket(PacketType.RequestStorageDeposit, writer, DeliveryMethod.ReliableOrdered);
         }
@@ -760,10 +844,14 @@ namespace RatopiaCoop.Sync
             int buildingId = reader.GetInt();
             TileType type = (TileType)reader.GetShort();
             int count = reader.GetInt();
+            bool hasPos = reader.AvailableBytes >= 10;
+            float posX = hasPos ? reader.GetFloat() : 0f;
+            float posY = hasPos ? reader.GetFloat() : 0f;
+            short buildingNameRaw = hasPos ? reader.GetShort() : (short)0;
 
             try
             {
-                Building? building = GameMgr.Instance?._BuildingMgr?.List_Building?.Find(b => b != null && b.m_ID == buildingId);
+                Building? building = FindStorageBuilding(buildingId, posX, posY, hasPos, buildingNameRaw);
                 if (building != null)
                 {
                     var clientWorker = QueenSyncManager.Instance?.Player2Worker;
@@ -784,14 +872,18 @@ namespace RatopiaCoop.Sync
             }
         }
 
-        public void SendRequestStorageEject(int buildingId, TileType type, int count)
+        public void SendRequestStorageEject(Building building, TileType type, int count)
         {
+            if (building == null) return;
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
 
             NetDataWriter writer = new NetDataWriter();
-            writer.Put(buildingId);
+            writer.Put(building.m_ID);
             writer.Put((short)type);
             writer.Put(count);
+            writer.Put(building.Pos_Tile.x);
+            writer.Put(building.Pos_Tile.y);
+            writer.Put(building.m_Info != null ? (short)building.m_Info.Name : (short)0);
 
             CoopNetManager.Instance.SendPacket(PacketType.RequestStorageEject, writer, DeliveryMethod.ReliableOrdered);
         }
@@ -804,10 +896,14 @@ namespace RatopiaCoop.Sync
             int buildingId = reader.GetInt();
             TileType type = (TileType)reader.GetShort();
             int count = reader.GetInt();
+            bool hasPos = reader.AvailableBytes >= 10;
+            float posX = hasPos ? reader.GetFloat() : 0f;
+            float posY = hasPos ? reader.GetFloat() : 0f;
+            short buildingNameRaw = hasPos ? reader.GetShort() : (short)0;
 
             try
             {
-                Building? building = GameMgr.Instance?._BuildingMgr?.List_Building?.Find(b => b != null && b.m_ID == buildingId);
+                Building? building = FindStorageBuilding(buildingId, posX, posY, hasPos, buildingNameRaw);
                 if (building != null && count > 0)
                 {
                     int actual = Mathf.Min(count, building.GetNum(type));
@@ -829,14 +925,18 @@ namespace RatopiaCoop.Sync
             }
         }
 
-        public void SendRequestStorageWithdraw(int buildingId, TileType type, int count)
+        public void SendRequestStorageWithdraw(Building building, TileType type, int count)
         {
+            if (building == null) return;
             if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
 
             NetDataWriter writer = new NetDataWriter();
-            writer.Put(buildingId);
+            writer.Put(building.m_ID);
             writer.Put((short)type);
             writer.Put(count);
+            writer.Put(building.Pos_Tile.x);
+            writer.Put(building.Pos_Tile.y);
+            writer.Put(building.m_Info != null ? (short)building.m_Info.Name : (short)0);
 
             CoopNetManager.Instance.SendPacket(PacketType.RequestStorageWithdraw, writer, DeliveryMethod.ReliableOrdered);
         }
@@ -849,10 +949,14 @@ namespace RatopiaCoop.Sync
             int buildingId = reader.GetInt();
             TileType type = (TileType)reader.GetShort();
             int count = reader.GetInt();
+            bool hasPos = reader.AvailableBytes >= 10;
+            float posX = hasPos ? reader.GetFloat() : 0f;
+            float posY = hasPos ? reader.GetFloat() : 0f;
+            short buildingNameRaw = hasPos ? reader.GetShort() : (short)0;
 
             try
             {
-                Building? building = GameMgr.Instance?._BuildingMgr?.List_Building?.Find(b => b != null && b.m_ID == buildingId);
+                Building? building = FindStorageBuilding(buildingId, posX, posY, hasPos, buildingNameRaw);
                 if (building != null && count > 0)
                 {
                     var clientWorker = QueenSyncManager.Instance?.Player2Worker;
@@ -999,10 +1103,28 @@ namespace RatopiaCoop.Sync
             int buildingId = reader.GetInt();
             short itemsCount = reader.GetShort();
 
+            var parsedItems = new List<(TileType type, short count, TObjState state)>(Mathf.Max(0, (int)itemsCount));
+            for (int i = 0; i < itemsCount; i++)
+            {
+                if (reader.AvailableBytes < 5) break;
+                TileType type = (TileType)reader.GetShort();
+                short count = reader.GetShort();
+                TObjState state = (TObjState)reader.GetByte();
+                if (count > 0)
+                {
+                    parsedItems.Add((type, count, state));
+                }
+            }
+
+            bool hasPos = reader.AvailableBytes >= 10;
+            float posX = hasPos ? reader.GetFloat() : 0f;
+            float posY = hasPos ? reader.GetFloat() : 0f;
+            short buildingNameRaw = hasPos ? reader.GetShort() : (short)0;
+
             try
             {
                 IsApplyingRemoteStorage = true;
-                Building? building = GameMgr.Instance?._BuildingMgr?.List_Building?.Find(b => b != null && b.m_ID == buildingId);
+                Building? building = FindStorageBuilding(buildingId, posX, posY, hasPos, buildingNameRaw);
                 if (building == null) return;
 
                 if (building.List_TileObj == null)
@@ -1014,18 +1136,11 @@ namespace RatopiaCoop.Sync
                     building.List_TileObj.Clear();
                 }
 
-                for (int i = 0; i < itemsCount; i++)
+                for (int i = 0; i < parsedItems.Count; i++)
                 {
-                    if (reader.AvailableBytes < 5) break;
-                    TileType type = (TileType)reader.GetShort();
-                    short count = reader.GetShort();
-                    TObjState state = (TObjState)reader.GetByte();
-
-                    if (count > 0)
-                    {
-                        TileSt_Info item = new TileSt_Info(type, state, count);
-                        building.List_TileObj.Add(item);
-                    }
+                    var p = parsedItems[i];
+                    TileSt_Info item = new TileSt_Info(p.type, p.state, p.count);
+                    building.List_TileObj.Add(item);
                 }
 
                 // Refresh UI and visuals safely (isolated guards avoid partial UI NRE aborts)

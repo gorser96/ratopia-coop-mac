@@ -20,6 +20,21 @@ namespace RatopiaCoop.Sync
 
         public static bool IsApplyingRemoteSpawn { get; private set; }
         public static bool IsApplyingRemoteCarry { get; private set; }
+        public static int LastDroppedCarryUnitId { get; private set; }
+        public static float LastDroppedCarryTime { get; private set; }
+
+        public static void RecordLocalCarryDrop(int unitId)
+        {
+            if (unitId == 0) return;
+            LastDroppedCarryUnitId = unitId;
+            LastDroppedCarryTime = Time.unscaledTime;
+        }
+
+        public static void ClearLocalCarryDrop()
+        {
+            LastDroppedCarryUnitId = 0;
+            LastDroppedCarryTime = 0f;
+        }
 
         private readonly float _syncInterval = 0.08f; // ~12.5 Hz high-frequency snapshot stream
         private float _lastSyncTime;
@@ -28,6 +43,8 @@ namespace RatopiaCoop.Sync
         private readonly List<AnimalBody> _validAnimals = new List<AnimalBody>(64);
         private readonly List<T_Citizen> _pendingIdentityBatch = new List<T_Citizen>(32);
         private readonly Dictionary<long, float> _unitLastSeen = new Dictionary<long, float>();
+        private readonly Dictionary<int, float> _animalLastSeen = new Dictionary<int, float>();
+        private float _lastAnimalSweepTime;
         private readonly Dictionary<int, string> _sentCitizenIdentities = new Dictionary<int, string>();
         private readonly HashSet<int> _receivedAnimalIds = new HashSet<int>();
         private bool _loggedFormatMismatch;
@@ -58,6 +75,7 @@ namespace RatopiaCoop.Sync
 
             // Automatically puppet any non-player unit registered while client is connected
             UnitRegistry.Instance.OnUnitRegistered += OnUnitRegistered;
+            UnitRegistry.Instance.OnAnimalUnregistered += OnHostAnimalUnregistered;
 
             // Register Host Sensor event listeners
             BrainSensor.Instance.OnPathCommitted += OnHostPathCommitted;
@@ -79,6 +97,7 @@ namespace RatopiaCoop.Sync
 
             SceneManager.sceneLoaded -= OnSceneLoaded;
             UnitRegistry.Instance.OnUnitRegistered -= OnUnitRegistered;
+            UnitRegistry.Instance.OnAnimalUnregistered -= OnHostAnimalUnregistered;
 
             BrainSensor.Instance.OnPathCommitted -= OnHostPathCommitted;
             BrainSensor.Instance.OnTaskStarted -= OnHostTaskStarted;
@@ -120,6 +139,7 @@ namespace RatopiaCoop.Sync
         private void OnNetworkDisconnected()
         {
             _unitLastSeen.Clear();
+            _animalLastSeen.Clear();
             _sentCitizenIdentities.Clear();
             _loggedFormatMismatch = false;
             UnitRegistry.Instance.ResetToAutonomous();
@@ -170,6 +190,11 @@ namespace RatopiaCoop.Sync
                     BroadcastDeltaHeartbeat();
                     BroadcastAnimals();
                 }
+            }
+            else if (Time.timeScale > 0f && Time.unscaledTime - _lastAnimalSweepTime >= 1.0f)
+            {
+                _lastAnimalSweepTime = Time.unscaledTime;
+                SweepStaleClientAnimals();
             }
         }
 
@@ -497,10 +522,10 @@ namespace RatopiaCoop.Sync
             if (animalList == null) return;
 
             _validAnimals.Clear();
-            for (int i = 0; i < animalList.Count && _validAnimals.Count < 60; i++)
+            for (int i = 0; i < animalList.Count; i++)
             {
                 var a = animalList[i];
-                if (a != null && a.gameObject != null && a.gameObject.activeInHierarchy)
+                if (a != null && a.gameObject != null && a.gameObject.activeInHierarchy && a.m_State != AnimalState.Death && a.m_CurHP > 0f)
                 {
                     _validAnimals.Add(a);
                 }
@@ -582,6 +607,9 @@ namespace RatopiaCoop.Sync
 
                 case PacketType.UnitDeathEvent:
                     HandleClientUnitDeathEvent(reader);
+                    break;
+                case PacketType.AnimalDeath:
+                    HandleClientAnimalDeath(reader);
                     break;
 
                 case PacketType.RequestCitizenCarry:
@@ -840,7 +868,16 @@ namespace RatopiaCoop.Sync
 
                 if (animal != null)
                 {
-                    BrainPuppeteer.Instance.ExecuteAnimalPuppet(animal, new Vector2(x, y), facingRight, animName, curHp);
+                    if (curHp <= 0f)
+                    {
+                        _animalLastSeen.Remove(id);
+                        KillAndCleanupPuppetAnimal(animal);
+                    }
+                    else
+                    {
+                        _animalLastSeen[id] = Time.unscaledTime;
+                        BrainPuppeteer.Instance.ExecuteAnimalPuppet(animal, new Vector2(x, y), facingRight, animName, curHp);
+                    }
                 }
             }
         }
@@ -1277,6 +1314,76 @@ namespace RatopiaCoop.Sync
                         SendCitizenCarrySync(2, 778, unitId, grave.Pos_Tile);
                     }
                 }
+                else if (op == 3) // Imprison in Building_Prison
+                {
+                    var prison = FindNearestBuildingOfType<Building_Prison>(pos, 2.5f);
+                    T_Citizen? citizen = unitMgr.FindCitizen(unitId);
+                    if (prison != null && citizen != null && prison.CanI_Imprison(citizen))
+                    {
+                        if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
+                        {
+                            worker.Drop_GatheringList();
+                            worker.SetCharState(CharState.None);
+                        }
+                        if (prison.Add_Citizen(unitId))
+                        {
+                            SendCitizenCarrySync(3, 778, unitId, prison.Pos_Tile);
+                        }
+                    }
+                }
+                else if (op == 4) // Lie injured citizen down in House / Canopy
+                {
+                    var house = FindNearestBuildingOfType<Building_House>(pos, 2.5f);
+                    T_Citizen? citizen = unitMgr.FindCitizen(unitId);
+                    if (house != null && citizen != null && house.m_BuildInfoUI != null && house.m_BuildInfoUI.IsGuestReady())
+                    {
+                        if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
+                        {
+                            worker.DropAction();
+                        }
+                        if (house.GuestSet(citizen))
+                        {
+                            if (house is Building_Canopy) house.Building_Update2(2f);
+                            SendCitizenCarrySync(4, 778, unitId, house.Pos_Tile);
+                        }
+                    }
+                }
+                else if (op == 5) // Charge injured GBot in RatronStation
+                {
+                    var station = FindNearestBuildingOfType<Building_RatronStation>(pos, 2.5f);
+                    GBot? gBot = unitMgr.FindGBot(unitId);
+                    if (station != null && gBot != null && station.m_BuildInfoUI != null && station.m_BuildInfoUI.IsGuestReady())
+                    {
+                        if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
+                        {
+                            worker.DropAction();
+                        }
+                        if (station.GuestSet(gBot))
+                        {
+                            SendCitizenCarrySync(5, 778, unitId, station.Pos_Tile);
+                        }
+                    }
+                }
+                else if (op == 6) // Cremate corpse or GBot in Crematory / ElectricCrematory
+                {
+                    var crem = FindNearestCrematory(pos, 2.5f);
+                    T_Citizen? target = (T_Citizen?)unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindGBot(unitId);
+                    if (crem != null && crem.m_ControlNum == 0 && target != null)
+                    {
+                        if (worker.List_Gathering != null && worker.List_Gathering.Count > 0)
+                        {
+                            worker.List_Gathering.Clear();
+                            worker.Drop_GatheringList();
+                            worker.SetCharState(CharState.None);
+                        }
+                        crem.m_ControlNum = 1;
+                        crem.m_Body?.m_Animator?.Play("Action");
+                        crem.m_ProductIndex = (int)(target is GBot ? TileType.GBot : TileType.A_Citizen);
+                        target.BodyToDirt(_make_res: false);
+                        SendCitizenCarrySync(6, 778, unitId, crem.Pos_Tile);
+                        WorldSyncManager.Instance?.SendSingleBuildingState(crem);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -1353,6 +1460,48 @@ namespace RatopiaCoop.Sync
                         }
                     }
                 }
+                else if (op == 3)
+                {
+                    var prison = FindNearestBuildingOfType<Building_Prison>(pos, 2.5f);
+                    if (prison != null && !prison.List_PrisonCitizen.Contains(unitId))
+                    {
+                        prison.Add_Citizen(unitId);
+                    }
+                }
+                else if (op == 4)
+                {
+                    var house = FindNearestBuildingOfType<Building_House>(pos, 2.5f);
+                    T_Citizen? citizen = unitMgr.FindCitizen(unitId);
+                    if (house != null && citizen != null)
+                    {
+                        house.GuestSet(citizen);
+                        if (house is Building_Canopy) house.Building_Update2(2f);
+                    }
+                }
+                else if (op == 5)
+                {
+                    var station = FindNearestBuildingOfType<Building_RatronStation>(pos, 2.5f);
+                    GBot? gBot = unitMgr.FindGBot(unitId);
+                    if (station != null && gBot != null)
+                    {
+                        station.GuestSet(gBot);
+                    }
+                }
+                else if (op == 6)
+                {
+                    var crem = FindNearestCrematory(pos, 2.5f);
+                    T_Citizen? target = (T_Citizen?)unitMgr.FindDeathCitizen(unitId) ?? unitMgr.FindGBot(unitId);
+                    if (crem != null)
+                    {
+                        crem.m_ControlNum = 1;
+                        crem.m_Body?.m_Animator?.Play("Action");
+                        crem.m_ProductIndex = (int)(target is GBot ? TileType.GBot : TileType.A_Citizen);
+                    }
+                    if (target != null)
+                    {
+                        target.BodyToDirt(_make_res: false);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -1361,6 +1510,169 @@ namespace RatopiaCoop.Sync
             finally
             {
                 IsApplyingRemoteCarry = false;
+            }
+        }
+
+        private static T? FindNearestBuildingOfType<T>(Vector2 pos, float maxDist) where T : Building
+        {
+            var buildings = GameMgr.Instance?._BuildingMgr?.List_Building;
+            if (buildings == null) return null;
+
+            T? best = null;
+            float bestDist = maxDist;
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                if (buildings[i] is T b && b != null)
+                {
+                    float d = Vector2.Distance(b.Pos_Tile, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = b;
+                    }
+                }
+            }
+            return best;
+        }
+
+        private static Building? FindNearestCrematory(Vector2 pos, float maxDist)
+        {
+            var buildings = GameMgr.Instance?._BuildingMgr?.List_Building;
+            if (buildings == null) return null;
+
+            Building? best = null;
+            float bestDist = maxDist;
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                var b = buildings[i];
+                if (b != null && (b is Building_Cemetery || b is Building_ElectricCrematory) &&
+                    b.m_Info != null &&
+                    (b.m_Info.Name == BuildingName.Crematory || b.m_Info.Name == BuildingName.ElectricCrematory))
+                {
+                    float d = Vector2.Distance(b.Pos_Tile, pos);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = b;
+                    }
+                }
+            }
+            return best;
+        }
+
+        private void OnHostAnimalUnregistered(AnimalBody animal, int animalId)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
+            if (SaveTransferManager.IsWorldLoading || animalId == 0) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(animalId);
+            CoopNetManager.Instance.SendPacket(PacketType.AnimalDeath, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleClientAnimalDeath(NetDataReader reader)
+        {
+            if (CoopNetManager.Instance == null || CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) return;
+            if (reader.AvailableBytes < 4) return;
+
+            int animalId = reader.GetInt();
+            _animalLastSeen.Remove(animalId);
+
+            if (!UnitRegistry.Instance.TryGetAnimal(animalId, out AnimalBody animal) || animal == null)
+            {
+                var animalList = GameMgr.Instance?._AnimalMgr?.List_Animal;
+                if (animalList != null)
+                {
+                    for (int i = 0; i < animalList.Count; i++)
+                    {
+                        if (animalList[i] != null && animalList[i].m_ID == animalId)
+                        {
+                            animal = animalList[i];
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (animal != null)
+            {
+                KillAndCleanupPuppetAnimal(animal);
+            }
+        }
+
+        private void SweepStaleClientAnimals()
+        {
+            if (_animalLastSeen.Count == 0) return;
+
+            float now = Time.unscaledTime;
+            List<int>? staleIds = null;
+            foreach (var kv in _animalLastSeen)
+            {
+                if (now - kv.Value > 3.0f)
+                {
+                    staleIds ??= new List<int>();
+                    staleIds.Add(kv.Key);
+                }
+            }
+
+            if (staleIds == null) return;
+
+            for (int i = 0; i < staleIds.Count; i++)
+            {
+                int id = staleIds[i];
+                _animalLastSeen.Remove(id);
+
+                if (UnitRegistry.Instance.TryGetAnimal(id, out AnimalBody animal) &&
+                    animal != null &&
+                    animal.gameObject != null &&
+                    animal.gameObject.activeInHierarchy)
+                {
+                    KillAndCleanupPuppetAnimal(animal);
+                }
+            }
+        }
+
+        private static void KillAndCleanupPuppetAnimal(AnimalBody animal)
+        {
+            if (animal == null || animal.gameObject == null) return;
+
+            BrainPuppeteer.Instance.ShutdownAnimalCoroutines(animal);
+            MEC.Timing.KillCoroutines(animal._corDeath);
+
+            animal.m_CurHP = 0f;
+            animal.m_State = AnimalState.Death;
+
+            if (animal.m_Box != null)
+            {
+                animal.m_Box.enabled = false;
+            }
+            if (animal.m_UnitHP.Obj != null)
+            {
+                animal.m_UnitHP.Obj.SetActive(false);
+            }
+
+            try
+            {
+                animal.SetAniState(AnimalState.Death, false);
+            }
+            catch { }
+
+            GameMgr.Instance?._AnimalMgr?.List_Animal?.Remove(animal);
+            UnitRegistry.Instance.UnregisterAnimal(animal);
+
+            if (animal.gameObject.activeInHierarchy)
+            {
+                animal._corDeath = MEC.Timing.RunCoroutine(AnimalFadeAndDeactivateC(animal));
+            }
+        }
+
+        private static System.Collections.Generic.IEnumerator<float> AnimalFadeAndDeactivateC(AnimalBody animal)
+        {
+            yield return MEC.Timing.WaitForSeconds(0.85f);
+            if (animal != null && animal.gameObject != null && animal.m_State == AnimalState.Death &&
+                (animal.m_Box == null || !animal.m_Box.enabled))
+            {
+                animal.gameObject.SetActive(false);
             }
         }
     }

@@ -281,12 +281,12 @@ namespace RatopiaCoop.Sync
 
                                 if (bld == null && tile == null)
                                 {
-                                    bld = buildingMgr.List_HeavyWire.Find(b => b != null && b.Pos_Tile == posInt);
+                                    bld = buildingMgr.List_HeavyWire.Find(b => b != null && (b.Pos_Tile == posInt || (b.List_BuildPos != null && b.List_BuildPos.Contains(posInt))));
                                 }
                                 if (bld == null && tile == null &&
                                     (buildingMgr.List_BP_BlueBuilding == null || !buildingMgr.List_BP_BlueBuilding.Exists(bp => bp != null && bp.List_BuildPos.Contains(posInt))))
                                 {
-                                    bld = buildingMgr.List_Wallpaper.Find(b => b != null && b.Pos_Tile == posInt);
+                                    bld = buildingMgr.List_Wallpaper.Find(b => b != null && (b.Pos_Tile == posInt || (b.List_BuildPos != null && b.List_BuildPos.Contains(posInt))));
                                 }
 
                                 if (bld != null &&

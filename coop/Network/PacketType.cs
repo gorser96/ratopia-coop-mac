@@ -41,6 +41,8 @@ namespace RatopiaCoop.Network
         RequestTileRepair = 0x37,    // Client manual tile repair work -> Host validates & updates tile HP
         RequestCleanContaminant = 0x38, // Client Queen steps on contaminant -> Host cleans & syncs
         RequestBuildingAction = 0x39,// Client toggles building activation or selects recipe -> Host validates & applies
+        RequestTileDemolition = 0x3A,// Client manual tile demolition work -> Host validates & updates/destroys tile
+        RequestBuildingLink = 0x3B,  // Client building link / copy-setting change -> Host validates & replicates
 
         // World & Tiles (0x40 - 0x4F)
         TileDestroyed = 0x40,
@@ -73,6 +75,8 @@ namespace RatopiaCoop.Network
         BuildingBatchSync = 0x5A,    // Host hybrid delta (4s) + full batch (18s) building reconciliation -> Client
         UnitIdentitySync = 0x5B,     // Host citizen identity (name, gender, grade, skin) -> Client
         UnitDeathEvent = 0x5C,       // Host authoritative citizen death/grave notification -> Client
+        AnimalDeath = 0x5D,          // Host authoritative animal death/despawn -> Client
+        BuildingLinkSync = 0x5E,     // Host authoritative building link / copy-setting sync -> Client
 
         // Social / Chat (0x60 - 0x6F)
         ChatMessage = 0x60,

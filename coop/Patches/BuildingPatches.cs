@@ -89,6 +89,67 @@ namespace RatopiaCoop.Patches
             }
         }
 
+        // Building_Wallpaper overrides BuildingDemolition without calling base.BuildingDemolition,
+        // without calling IfRepariOrDemolitionMarkKill, and drops loot ignoring _return_mat.
+        [HarmonyPatch(typeof(Building_Wallpaper), "BuildingDemolition")]
+        [HarmonyPrefix]
+        public static bool BuildingWallpaper_Demolition_Prefix(Building_Wallpaper __instance, bool _return_mat)
+        {
+            if (__instance == null) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || SaveTransferManager.IsWorldLoading)
+                return true;
+
+            WorldSyncManager.ClearBuildingWorkMarks(__instance);
+
+            if (_isSyncingDemolition && !_return_mat)
+            {
+                try
+                {
+                    var bMgr = GameMgr.Instance?._BuildingMgr;
+                    if (__instance.m_Gauge != null)
+                    {
+                        bMgr?.Pool_BuildGauge?.AddObjTf(__instance.m_Gauge.gameObject);
+                        __instance.m_Gauge = null;
+                    }
+                    if (bMgr != null)
+                    {
+                        bMgr.List_Wallpaper?.Remove(__instance);
+                        if (__instance.gameObject != null)
+                        {
+                            bMgr.Pool_Wallpaper?.AddObj(__instance.gameObject);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Log.LogWarning($"[BuildingPatches] BuildingWallpaper_Demolition_Prefix error: {ex.Message}");
+                }
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Building_Wallpaper), "BuildingDemolition")]
+        [HarmonyPostfix]
+        public static void BuildingWallpaper_Demolition_Postfix(Building_Wallpaper __instance)
+        {
+            if (__instance == null || _isSyncingDemolition || SaveTransferManager.IsWorldLoading) return;
+
+            if (CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected && CoopNetManager.Instance.IsHost)
+            {
+                try
+                {
+                    _isSyncingDemolition = true;
+                    WorldSyncManager.Instance?.SendBuildingDemolished(__instance.Pos_Tile.x, __instance.Pos_Tile.y);
+                }
+                finally
+                {
+                    _isSyncingDemolition = false;
+                }
+            }
+        }
+
         // Host broadcasts material / Construct readiness updates to keep Client blueprints synced
         [HarmonyPatch(typeof(BP_Building), nameof(BP_Building.AddMatValue), typeof(TileType), typeof(int))]
         [HarmonyPostfix]
@@ -515,6 +576,52 @@ namespace RatopiaCoop.Patches
                 master.UpdatePDI(PDI.Dex, 1f);
                 float maxHold = Mathf.Max(0f, tile.m_MaxHP - 0.001f);
                 tile.m_HP = Mathf.Min(maxHold, tile.m_HP + fixAmount);
+                if (__instance.m_Gauge != null && tile.m_MaxHP > 0f)
+                {
+                    float ratio = Mathf.Clamp01(tile.m_HP / tile.m_MaxHP);
+                    __instance.m_Gauge.size = new Vector2(ratio, __instance.m_Gauge.size.y);
+                }
+                if (GameMgr.Instance?._OverView != null && GameMgr.Instance._OverView.m_Tile == tile)
+                {
+                    GameMgr.Instance._OverView.TileHpTxt_Update();
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        [HarmonyPatch(typeof(WorkTimeGauge), nameof(WorkTimeGauge.TileDemolition_Call))]
+        [HarmonyPrefix]
+        public static bool WorkTimeGauge_TileDemolition_Call_Prefix(WorkTimeGauge __instance)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return true;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return true;
+            if (!CoopNetManager.Instance.IsClient) return true;
+
+            var master = _wtgMasterField?.GetValue(__instance) as GameUnit;
+            var tile = _wtgTileField?.GetValue(__instance) as C_Tile;
+            var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+            if (tile == null || localQueen == null || master != localQueen)
+            {
+                return false;
+            }
+
+            if (tile.m_HP <= 0f || tile.IsDestroy) return false;
+
+            float baseFix = _miningFixValueField != null && _miningFixValueField.GetValue(null) is float f ? f : 10f;
+            float dmgAmount = Mathf.Max(0.001f, baseFix * (1f + 0.1f * master.GetPDI(PDI.Dex)));
+            WorldSyncManager.Instance?.SendRequestTileDemolition(tile.m_X, tile.m_Y, tile.IsWater, dmgAmount);
+
+            try
+            {
+                AudioController.PlaySFXOneShot("SFX_QueenWork_Hammer_Demolish", GameMgr.Instance._CamMgr.m_MainCam.transform.position, __instance.transform.position);
+                InputMgr.SetRumble(TypeSimpleRumble.Strong);
+                master.UpdatePDI(PDI.Dex, 1f);
+                tile.m_HP = Mathf.Max(0.001f, tile.m_HP - dmgAmount);
+                if (!tile.IsWater && tile.m_HP < tile.m_MaxHP)
+                {
+                    tile.TC_Effect_Check();
+                }
                 if (__instance.m_Gauge != null && tile.m_MaxHP > 0f)
                 {
                     float ratio = Mathf.Clamp01(tile.m_HP / tile.m_MaxHP);

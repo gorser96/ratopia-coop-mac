@@ -90,26 +90,6 @@ namespace RatopiaUnitBrain.Registry
             UnitRegistry.Instance.RegisterAnimal(__instance);
         }
 
-        [HarmonyPatch(typeof(AnimalBody), nameof(AnimalBody.SetDeath), new Type[] { typeof(bool), typeof(Unit_Attacekd_Tag) })]
-        [HarmonyPostfix]
-        public static void AnimalBody_SetDeath_Postfix(AnimalBody __instance)
-        {
-            if (__instance == null) return;
-            UnitRegistry.Instance.UnregisterAnimal(__instance);
-        }
-
-        [HarmonyPatch(typeof(GameUnit), nameof(GameUnit.DeathCheck), new Type[] { typeof(int) })]
-        [HarmonyPostfix]
-        public static void GameUnit_DeathCheck_Postfix(GameUnit __instance)
-        {
-            if (__instance == null) return;
-            // Keep dead T_Citizen tracked in UnitRegistry so Host & Client can sync corpses and Cemetery burials
-            if (!(__instance is T_Citizen) && __instance.m_CharState == CharState.Death)
-            {
-                UnitRegistry.Instance.Unregister(__instance);
-            }
-        }
-
         [HarmonyPatch(typeof(GameEnemy), nameof(GameEnemy.DeathCheck), new Type[] { typeof(int) })]
         [HarmonyPostfix]
         public static void GameEnemy_DeathCheck_Postfix(GameEnemy __instance)
@@ -119,6 +99,71 @@ namespace RatopiaUnitBrain.Registry
             {
                 UnitRegistry.Instance.Unregister(__instance);
             }
+        }
+    }
+
+    [HarmonyPatch]
+    public static class AnimalSetDeathPatches
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new System.Collections.Generic.List<System.Reflection.MethodBase>();
+            var baseType = typeof(AnimalBody);
+            var sig = new[] { typeof(bool), typeof(Unit_Attacekd_Tag) };
+            var baseMethod = AccessTools.Method(baseType, nameof(AnimalBody.SetDeath), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(AnimalBody.SetDeath),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPostfix]
+        public static void Postfix(AnimalBody __instance)
+        {
+            if (__instance == null) return;
+            UnitRegistry.Instance.UnregisterAnimal(__instance);
+        }
+    }
+
+    [HarmonyPatch]
+    public static class AnimalBeResourcePatches
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new System.Collections.Generic.List<System.Reflection.MethodBase>();
+            var baseType = typeof(AnimalBody);
+            var baseMethod = AccessTools.Method(baseType, nameof(AnimalBody.BeResource), Type.EmptyTypes);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(AnimalBody.BeResource),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, Type.EmptyTypes, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPostfix]
+        public static void Postfix(AnimalBody __instance)
+        {
+            if (__instance == null) return;
+            UnitRegistry.Instance.UnregisterAnimal(__instance);
         }
     }
 }

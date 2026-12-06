@@ -813,9 +813,23 @@ namespace RatopiaUnitBrain.Puppeteer
         public void ExecuteAnimalPuppet(AnimalBody animal, Vector2 pos, bool facingRight, string animName, float hp)
         {
             if (animal == null) return;
+            if (animal.m_State == AnimalState.Death) return;
             try
             {
                 ShutdownAnimalCoroutines(animal);
+
+                if (hp <= 0f)
+                {
+                    animal.m_CurHP = 0f;
+                    animal.m_State = AnimalState.Death;
+                    try
+                    {
+                        if (animal.m_UnitHP?.Obj != null) animal.m_UnitHP.Obj.SetActive(false);
+                        animal.SetAniState(AnimalState.Death, false);
+                    }
+                    catch { }
+                    return;
+                }
 
                 float now = Time.unscaledTime;
                 if (!_animalStates.TryGetValue(animal, out var state))

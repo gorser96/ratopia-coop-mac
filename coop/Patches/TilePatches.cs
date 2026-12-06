@@ -65,6 +65,8 @@ namespace RatopiaCoop.Patches
             int y = __state.y;
             bool isWater = (__state.z == 1);
 
+            WorldSyncManager.ClearWorkMarksAtPosition(x, y, __instance);
+
             if (CoopNetManager.Instance.IsHost)
             {
                 WorldSyncManager.Instance?.SendTileDestroyed(x, y, isWater);

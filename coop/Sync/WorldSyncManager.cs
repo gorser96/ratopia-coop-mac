@@ -316,6 +316,19 @@ namespace RatopiaCoop.Sync
             CoopNetManager.Instance.SendPacket(PacketType.RequestTileRepair, writer, DeliveryMethod.ReliableOrdered);
         }
 
+        public void SendRequestTileDemolition(int x, int y, bool isWater, float dmgAmount)
+        {
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsClient) return;
+            if (SaveTransferManager.IsWorldLoading) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(x);
+            writer.Put(y);
+            writer.Put(isWater);
+            writer.Put(dmgAmount);
+            CoopNetManager.Instance.SendPacket(PacketType.RequestTileDemolition, writer, DeliveryMethod.ReliableOrdered);
+        }
+
         public void SendBuildingHealthSync(Building bld)
         {
             if (bld == null || CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected || !CoopNetManager.Instance.IsHost) return;
@@ -699,6 +712,19 @@ namespace RatopiaCoop.Sync
                     }
                     break;
                 }
+                case PacketType.RequestTileDemolition:
+                {
+                    if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 13)
+                    {
+                        int x = reader.GetInt();
+                        int y = reader.GetInt();
+                        bool isWater = reader.GetBool();
+                        float dmgAmount = reader.GetFloat();
+                        HandleClientTileDemolition(x, y, isWater, dmgAmount);
+                    }
+                    break;
+                }
                 case PacketType.BuildingHealthSync:
                 {
                     if (!CoopNetManager.Instance.IsClient || SaveTransferManager.IsWorldLoading) break;
@@ -757,6 +783,24 @@ namespace RatopiaCoop.Sync
                     if (reader.AvailableBytes >= 7)
                     {
                         HandleBuildingBatchSync(reader);
+                    }
+                    break;
+                }
+                case PacketType.RequestBuildingLink:
+                {
+                    if (!CoopNetManager.Instance.IsHost || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 17)
+                    {
+                        HandleBuildingLinkPacket(reader, broadcast: true);
+                    }
+                    break;
+                }
+                case PacketType.BuildingLinkSync:
+                {
+                    if (!CoopNetManager.Instance.IsClient || SaveTransferManager.IsWorldLoading) break;
+                    if (reader.AvailableBytes >= 17)
+                    {
+                        HandleBuildingLinkPacket(reader, broadcast: false);
                     }
                     break;
                 }
@@ -853,6 +897,7 @@ namespace RatopiaCoop.Sync
                         DetachPuppetWorkGauges(waterTile);
                         InvokeDestroyTile(waterTile, false);
                     }
+                    ClearWorkMarksAtPosition(x, y, waterTile);
                 }
                 else
                 {
@@ -862,6 +907,7 @@ namespace RatopiaCoop.Sync
                         DetachPuppetWorkGauges(mainTile);
                         InvokeDestroyTile(mainTile, true);
                     }
+                    ClearWorkMarksAtPosition(x, y, mainTile);
                 }
             }
             finally
@@ -1426,7 +1472,107 @@ namespace RatopiaCoop.Sync
                 {
                     BuildingPatches.SetSyncingDemolition(false);
                 }
+
+                ClearBuildingWorkMarks(target);
+
+                var localQueen = QueenSyncManager.Instance?.LocalCharacter;
+                if (localQueen != null &&
+                    localQueen.m_CharState == CharState.Building &&
+                    localQueen.m_CheckBox != null &&
+                    localQueen.m_CheckBox.m_Building == target)
+                {
+                    localQueen.m_WorkTimeGauge?.StopGauge();
+                    localQueen.m_CheckBox.m_Building = null;
+                    localQueen.SetCharState(CharState.None);
+                }
             }
+            else
+            {
+                ClearOrphanBuildingWorkMarksAt(Mathf.RoundToInt(x), Mathf.RoundToInt(y));
+            }
+        }
+
+        public static void ClearWorkMarksAtPosition(int x, int y, C_Tile? tile = null)
+        {
+            var sysMgr = GameMgr.Instance?._SysMgr;
+            if (sysMgr == null) return;
+
+            void ClearList(List<WorkMark>? list)
+            {
+                if (list == null) return;
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    var mark = list[i];
+                    if (mark == null) continue;
+                    bool match = (tile != null && mark.m_Tile == tile) ||
+                                 (mark.m_X == x && mark.m_Y == y && mark.m_Building == null && mark.m_WorldObj == null);
+                    if (match)
+                    {
+                        mark.WorkMarkDestroy(true);
+                    }
+                }
+            }
+
+            ClearList(sysMgr.List_WorkMark);
+            ClearList(sysMgr.List_DemolitionMark);
+            ClearList(sysMgr.List_RepairMark);
+        }
+
+        public static void ClearBuildingWorkMarks(Building target)
+        {
+            if (target == null) return;
+            var sysMgr = GameMgr.Instance?._SysMgr;
+            if (sysMgr == null) return;
+
+            try
+            {
+                sysMgr.IfRepariOrDemolitionMarkKill(target);
+            }
+            catch { }
+
+            void ClearList(List<WorkMark>? list)
+            {
+                if (list == null) return;
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    var mark = list[i];
+                    if (mark == null) continue;
+                    bool match = mark.m_Building == target ||
+                                 (mark.m_Tile == null && mark.m_WorldObj == null && mark.m_Building == null &&
+                                  target.List_BuildPos != null && target.List_BuildPos.Contains(new Vector2Int(mark.m_X, mark.m_Y)));
+                    if (match)
+                    {
+                        mark.WorkMarkDestroy(true);
+                    }
+                }
+            }
+
+            ClearList(sysMgr.List_DemolitionMark);
+            ClearList(sysMgr.List_RepairMark);
+        }
+
+        private static void ClearOrphanBuildingWorkMarksAt(int x, int y)
+        {
+            var sysMgr = GameMgr.Instance?._SysMgr;
+            if (sysMgr == null) return;
+
+            void ClearList(List<WorkMark>? list)
+            {
+                if (list == null) return;
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    var mark = list[i];
+                    if (mark == null) continue;
+                    bool isDeadBuilding = mark.m_Building != null && (mark.m_Building.gameObject == null || !mark.m_Building.gameObject.activeInHierarchy);
+                    if (isDeadBuilding || (mark.m_Tile == null && mark.m_WorldObj == null && mark.m_X == x && mark.m_Y == y))
+                    {
+                        mark.WorkMarkDestroy(true);
+                    }
+                }
+            }
+
+            ClearList(sysMgr.List_DemolitionMark);
+            ClearList(sysMgr.List_RepairMark);
         }
 
         // BUG FIX #8: Improved time synchronization with drift correction
@@ -1697,6 +1843,30 @@ namespace RatopiaCoop.Sync
                         }
                     }
                 }
+            }
+        }
+
+        private void HandleClientTileDemolition(int x, int y, bool isWater, float dmgAmount)
+        {
+            var tileMgr = GameMgr.Instance?._TileMgr;
+            if (tileMgr == null || !tileMgr.IsInsideMap(x, y)) return;
+
+            C_Tile? tile = isWater ? tileMgr.GetWaterTile(x, y) : tileMgr.GetTile(x, y);
+            if (tile == null) return;
+
+            if (tile.IsDestroy || tile.m_HP <= 0f)
+            {
+                ClearWorkMarksAtPosition(x, y, tile);
+                SendTileDestroyed(x, y, isWater);
+                return;
+            }
+
+            float clampedDmg = Mathf.Clamp(dmgAmount, 0.001f, Mathf.Max(20f, tile.m_MaxHP + 20f));
+            tile.HP_Update(0f - clampedDmg);
+
+            if (tile.IsDestroy || tile.m_HP <= 0f)
+            {
+                ClearWorkMarksAtPosition(x, y, tile);
             }
         }
 
@@ -2037,6 +2207,235 @@ namespace RatopiaCoop.Sync
                     BuildingPatches.SanitizeMasonryState(masonryInfo);
                 }
                 SendSingleBuildingState(bld);
+            }
+            else if (op == 2) // Chapel prayer time (m_RecipeNum)
+            {
+                bld.m_RecipeNum = Mathf.Max(0, arg1);
+                bld.Building_Update3();
+                SendSingleBuildingState(bld);
+            }
+            else if (op == 3) // FirecrackerSet launch
+            {
+                var bMgr = GameMgr.Instance?._BuildingMgr;
+                if (bMgr != null && bld.m_Info?.Name == BuildingName.FirecrackerSet && bld.m_MilitaryIndex == 0 &&
+                    bld.m_Info.List_Effect3 != null && bld.m_Info.List_Effect3.Count > 0 &&
+                    bld.m_Info.List_Effect3_Num != null && bld.m_Info.List_Effect3_Num.Count > 0)
+                {
+                    var matType = bld.m_Info.List_Effect3[0];
+                    int matNum = bld.m_Info.List_Effect3_Num[0];
+                    if (bMgr.IsMatEnough(matType, matNum))
+                    {
+                        bMgr.UseStorageResource(matType, matNum);
+                        bld.Building_Update2();
+                        SendSingleBuildingState(bld);
+                    }
+                }
+            }
+            else if (op == 4) // WeddingStatue spawn child
+            {
+                HandleWeddingStatueBabyHost(bld);
+            }
+            else if (op == 6 || op == 7) // BellTower / Pulpit wake citizens
+            {
+                HandleBellOrPulpitHost(bld, onlySunReligion: op == 7);
+            }
+            else if (op == 8) // Authoritative gold spend for Tunnel / SkillTotem
+            {
+                int cost = Mathf.Max(0, arg1);
+                if (cost > 0)
+                {
+                    GameMgr.Instance?._EcoMgr?.Country_GetGold_Other(arg2 == 1 ? "SkillActive" : "TunnelUsed", -cost);
+                }
+            }
+            else if (op == 9) // Door option update
+            {
+                if (bld is Building_Door door && door.m_DoorPassInfo != null)
+                {
+                    try
+                    {
+                        IsApplyingRemoteBuildingWork = true;
+                        door.m_DoorPassInfo.m_DoorOption = (DoorPass_Option)arg1;
+                        door.DoorOrderUpdate();
+                    }
+                    finally
+                    {
+                        IsApplyingRemoteBuildingWork = false;
+                    }
+                }
+            }
+        }
+
+        private void HandleWeddingStatueBabyHost(Building bld)
+        {
+            var unitMgr = GameMgr.Instance?._T_UnitMgr;
+            var prosUi = GameMgr.Instance?._ProsperityUI;
+            var dbMgr = GameMgr.Instance?._DB_Mgr;
+            if (unitMgr == null || prosUi == null || dbMgr == null) return;
+            if (bld.m_Info?.Ability != BuildAbility.WeddingStatue || !bld.m_Activation) return;
+            if (bld.List_Guest == null || bld.List_Guest.Count < 2 || bld.m_MilitaryIndex != -1) return;
+            if (unitMgr.List_Citizen.Count + 1 > prosUi.GetMaxCitizenCount()) return;
+            if (bld.List_Guest[0].m_Gender == bld.List_Guest[1].m_Gender) return;
+
+            T_Citizen male = bld.List_Guest[0].m_Gender == Gender.Male ? bld.List_Guest[0] : bld.List_Guest[1];
+            T_Citizen female = bld.List_Guest[0] == male ? bld.List_Guest[1] : bld.List_Guest[0];
+            BabyRat babyRat = unitMgr.MakeBabyRat(male.m_SkinInfo, female.m_SkinInfo, bld.List_BuildPos[0]);
+            if (babyRat == null) return;
+
+            babyRat.m_Job = bld;
+            bld.m_Body?.m_Animator?.Play("Idle_1");
+            bld.m_Master = babyRat;
+            bld.m_MilitaryIndex = babyRat.m_ID;
+            if (UnityEngine.Random.Range(0, 2) == 0)
+                babyRat.CharApply(bld.List_Guest[0].List_CharInfo[0], bld.List_Guest[1].List_CharInfo[1]);
+            else
+                babyRat.CharApply(bld.List_Guest[1].List_CharInfo[0], bld.List_Guest[0].List_CharInfo[1]);
+
+            babyRat.m_UnitName = dbMgr.GetRandomName(babyRat.m_Gender);
+            babyRat.NameUpdate();
+            int childDuration = HarmonyLib.Traverse.Create(HarmonyLib.AccessTools.TypeByName("Defines")).Field<int>("Time_Children").Value;
+            babyRat.m_Buff.BuffRefSet(C_Buff.Children, "", C_Buff_Category.None, 1f, childDuration > 0 ? childDuration : 72, _effect_show: false, _pos_set: false);
+            for (int i = 0; i < bld.List_Guest.Count; i++)
+            {
+                bld.List_Guest[i].m_ChildID = babyRat.m_ID;
+            }
+            SendSingleBuildingState(bld);
+        }
+
+        private static void HandleBellOrPulpitHost(Building bld, bool onlySunReligion)
+        {
+            var citizens = GameMgr.Instance?._T_UnitMgr?.List_Citizen;
+            if (citizens == null || bld.Tf == null) return;
+
+            if (onlySunReligion)
+            {
+                bld.IsFunctionOK();
+            }
+            else
+            {
+                bld.m_Body?.m_Animator?.Play("Action2");
+            }
+
+            for (int i = 0; i < citizens.Count; i++)
+            {
+                var c = citizens[i];
+                if (c == null) continue;
+                if (onlySunReligion && c.m_Religion != Religion.Sun) continue;
+                if (Helpers.IsDistanceSmaller(c.Tf.position, bld.Tf.position, bld.m_Range) &&
+                    c.IsCanSendExpedition() &&
+                    !c.m_Buff.IsExist(C_Buff.Faint))
+                {
+                    if (c.m_ImFatigue != 0) c.UnSleep();
+                    if (c.m_Buff.IsExist(C_Buff.BellBell)) c.m_Buff.BuffKill(C_Buff.BellBell);
+                    c.m_Buff.BuffRefSet(C_Buff.BellBell, "", C_Buff_Category.None, bld.m_ID, 2, onlySunReligion && UnityEngine.Random.Range(0, 4) == 0);
+                    c.KillMoving(_fall_check: false);
+                    c.BehaviorStop();
+                    c.UpdateFunction();
+                }
+            }
+        }
+
+        public bool IsApplyingBuildingLink { get; private set; }
+
+        public void SendBuildingLink(byte linkKind, Building? src, Building? dst, bool toHost)
+        {
+            if (src == null || dst == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put(linkKind);
+            writer.Put(src.Pos_Tile.x);
+            writer.Put(src.Pos_Tile.y);
+            writer.Put(dst.Pos_Tile.x);
+            writer.Put(dst.Pos_Tile.y);
+            CoopNetManager.Instance.SendPacket(toHost ? PacketType.RequestBuildingLink : PacketType.BuildingLinkSync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        public void SendDoorOptionSync(Building_Door door, bool toHost)
+        {
+            if (door == null || door.m_DoorPassInfo == null || SaveTransferManager.IsWorldLoading) return;
+            if (CoopNetManager.Instance == null || !CoopNetManager.Instance.IsConnected) return;
+
+            NetDataWriter writer = new NetDataWriter();
+            writer.Put((byte)4);
+            writer.Put(door.Pos_Tile.x);
+            writer.Put(door.Pos_Tile.y);
+            writer.Put((float)(int)door.m_DoorPassInfo.m_DoorOption);
+            writer.Put(0f);
+            CoopNetManager.Instance.SendPacket(toHost ? PacketType.RequestBuildingLink : PacketType.BuildingLinkSync, writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void HandleBuildingLinkPacket(NetDataReader reader, bool broadcast)
+        {
+            byte linkKind = reader.GetByte();
+            float srcX = reader.GetFloat();
+            float srcY = reader.GetFloat();
+            float dstX = reader.GetFloat();
+            float dstY = reader.GetFloat();
+
+            Building? src = FindBuildingAt(srcX, srcY);
+            if (src == null) return;
+
+            if (linkKind == 4)
+            {
+                if (src is Building_Door door && door.m_DoorPassInfo != null)
+                {
+                    try
+                    {
+                        IsApplyingBuildingLink = true;
+                        door.m_DoorPassInfo.m_DoorOption = (DoorPass_Option)Mathf.RoundToInt(dstX);
+                        door.DoorOrderUpdate();
+                    }
+                    finally
+                    {
+                        IsApplyingBuildingLink = false;
+                    }
+                    if (broadcast && CoopNetManager.Instance.IsHost)
+                    {
+                        SendDoorOptionSync(door, toHost: false);
+                    }
+                }
+                return;
+            }
+
+            Building? dst = FindBuildingAt(dstX, dstY);
+            if (dst == null) return;
+
+            try
+            {
+                IsApplyingBuildingLink = true;
+                switch (linkKind)
+                {
+                    case 0:
+                        src.m_End_Building = dst;
+                        break;
+                    case 1:
+                        src.m_Start_Building = dst;
+                        break;
+                    case 2:
+                        if (src is Building_ElecBase elecBase)
+                            elecBase.m_BatteryBuilding = dst;
+                        else
+                            src.m_End_Building = dst;
+                        break;
+                    case 3:
+                        Helpers.CopyBuildSetting(src, dst);
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[WorldSyncManager] HandleBuildingLinkPacket warning: {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingBuildingLink = false;
+            }
+
+            if (broadcast && CoopNetManager.Instance.IsHost)
+            {
+                SendBuildingLink(linkKind, src, dst, toHost: false);
+                SendSingleBuildingState(src);
+                if (linkKind == 3) SendSingleBuildingState(dst);
             }
         }
 
@@ -2734,10 +3133,29 @@ namespace RatopiaCoop.Sync
         private static void ClearMasterPlantBlueprintRef(BP_Plant bp)
         {
             if (bp == null || GameMgr.Instance?._BuildingMgr?.List_Building == null) return;
-            var master = GameMgr.Instance._BuildingMgr.List_Building.Find(b => b != null && b.m_ID == bp.m_MasterID);
+            var list = GameMgr.Instance._BuildingMgr.List_Building;
+            bool cleared = false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var b = list[i];
+                if (b == null) continue;
+                if (b.m_BuildInfoUI is MinigardenInfo mg && mg.m_BP_Plant == bp)
+                {
+                    mg.m_BP_Plant = null;
+                    cleared = true;
+                }
+                else if (b.m_BuildInfoUI is GraveInfo gr && gr.m_BP_Plant == bp)
+                {
+                    gr.m_BP_Plant = null;
+                    cleared = true;
+                }
+            }
+            if (cleared || bp.m_MasterID <= 0) return;
+
+            var master = list.Find(b => b != null && b.m_ID == bp.m_MasterID);
             if (master == null) return;
-            if (master.m_BuildInfoUI is MinigardenInfo mg && mg.m_BP_Plant == bp) mg.m_BP_Plant = null;
-            else if (master.m_BuildInfoUI is GraveInfo gr && gr.m_BP_Plant == bp) gr.m_BP_Plant = null;
+            if (master.m_BuildInfoUI is MinigardenInfo mgFallback && mgFallback.m_BP_Plant == bp) mgFallback.m_BP_Plant = null;
+            else if (master.m_BuildInfoUI is GraveInfo grFallback && grFallback.m_BP_Plant == bp) grFallback.m_BP_Plant = null;
         }
 
         public void SendRequestHarvestWorldObj(int x, int y)
@@ -2809,6 +3227,25 @@ namespace RatopiaCoop.Sync
                     if (obj != null)
                     {
                         obj.DestroyObj(false, false, null);
+                    }
+
+                    var sysMgr = GameMgr.Instance?._SysMgr;
+                    if (sysMgr?.List_GatherMark != null)
+                    {
+                        for (int i = sysMgr.List_GatherMark.Count - 1; i >= 0; i--)
+                        {
+                            var mark = sysMgr.List_GatherMark[i];
+                            if (mark == null) continue;
+                            bool match = (obj != null && mark.m_WorldObj == obj) ||
+                                         mark.m_WorldObj == null ||
+                                         mark.m_WorldObj.gameObject == null ||
+                                         !mark.m_WorldObj.gameObject.activeInHierarchy ||
+                                         (mark.m_X == x && mark.m_Y == y);
+                            if (match)
+                            {
+                                mark.WorkMarkDestroy(true);
+                            }
+                        }
                     }
                     return;
                 }

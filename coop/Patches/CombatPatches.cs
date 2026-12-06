@@ -10,12 +10,12 @@ namespace RatopiaCoop.Patches
     public static class CombatPatches
     {
         [ThreadStatic]
-        private static bool _isProcessingBeAttacked;
+        internal static bool _isProcessingBeAttacked;
 
         [ThreadStatic]
         internal static bool IsLocalPlayerAttacking;
 
-        private static bool IsConnectedCoop => CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected;
+        internal static bool IsConnectedCoop => CoopNetManager.Instance != null && CoopNetManager.Instance.IsConnected;
 
         [HarmonyPatch(typeof(Bow_Arrow), "OnTriggerEnter2D", new Type[] { typeof(Collider2D) })]
         [HarmonyPrefix]
@@ -217,106 +217,6 @@ namespace RatopiaCoop.Patches
             return true;
         }
 
-        [HarmonyPatch(typeof(AnimalBody), nameof(AnimalBody.BeAttacked), new Type[] { typeof(GameUnit), typeof(float) })]
-        [HarmonyPrefix]
-        public static bool AnimalBody_BeAttacked_Unit_Prefix(AnimalBody __instance, GameUnit _unit, float _dmg)
-        {
-            if (_isProcessingBeAttacked) return true;
-            if (!IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
-            if (__instance == null || _dmg >= 0f) return true;
-            if (_unit == null || _unit != QueenSyncManager.Instance?.LocalCharacter) return true;
-
-            try
-            {
-                _isProcessingBeAttacked = true;
-                Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
-                CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Animal, __instance.m_ID, -_dmg, (byte)Unit_Attacekd_Tag.Queen, 0, targetPos);
-                if (__instance.Tf != null && GameMgr.Instance?._PoolMgr?.Pool_DmgEffect != null)
-                {
-                    GameMgr.Instance._PoolMgr.Pool_DmgEffect.GetNextObj()?.GetComponent<DmgEffect>()?.SetDmgEffect(-(int)_dmg, new Vector3(0f, 0.8f, 0f), __instance.Tf);
-                    __instance.HitBlink(1);
-                }
-                return false;
-            }
-            finally
-            {
-                _isProcessingBeAttacked = false;
-            }
-        }
-
-        [HarmonyPatch(typeof(AnimalBody), nameof(AnimalBody.BeAttacked), new Type[] { typeof(float), typeof(Unit_Attacekd_Tag) })]
-        [HarmonyPrefix]
-        public static bool AnimalBody_BeAttacked_Value_Prefix(AnimalBody __instance, float value, Unit_Attacekd_Tag _tag)
-        {
-            if (_isProcessingBeAttacked) return true;
-            if (!IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
-            if (__instance == null || value >= 0f) return true;
-            if (!IsLocalPlayerAttacking) return true;
-
-            try
-            {
-                _isProcessingBeAttacked = true;
-                Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
-                CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Animal, __instance.m_ID, -value, (byte)_tag, 0, targetPos);
-                if (__instance.Tf != null && GameMgr.Instance?._PoolMgr?.Pool_DmgEffect != null)
-                {
-                    GameMgr.Instance._PoolMgr.Pool_DmgEffect.GetNextObj()?.GetComponent<DmgEffect>()?.SetDmgEffect(-(int)value, new Vector3(0f, 0.8f, 0f), __instance.Tf);
-                    __instance.HitBlink(1);
-                }
-                return false;
-            }
-            finally
-            {
-                _isProcessingBeAttacked = false;
-            }
-        }
-
-        [HarmonyPatch(typeof(Building), nameof(Building.BeAttacked), new Type[] { typeof(float), typeof(Vector2), typeof(Unit_Attacekd_Tag) })]
-        [HarmonyPrefix]
-        public static bool Building_BeAttacked_Prefix(Building __instance, float dmg, Vector2 _hitmanPos, Unit_Attacekd_Tag _tag, out float __state)
-        {
-            __state = __instance != null ? __instance.m_CurHP : 0f;
-            if (_isProcessingBeAttacked) return true;
-            if (!IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
-            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
-            if (__instance == null || dmg >= 0f) return true;
-
-            if (IsLocalPlayerAttacking && _tag != Unit_Attacekd_Tag.Durability &&
-                (__instance.IsEnemyBuilding || __instance.m_Info?.Name == BuildingName.EnemyNexus))
-            {
-                try
-                {
-                    _isProcessingBeAttacked = true;
-                    Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
-                    CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Building, __instance.m_ID, -dmg, (byte)_tag, 0, targetPos);
-                }
-                finally
-                {
-                    _isProcessingBeAttacked = false;
-                }
-            }
-
-            // Host is strictly authoritative for all building HP, fire, and broken state
-            return false;
-        }
-
-        [HarmonyPatch(typeof(Building), nameof(Building.BeAttacked), new Type[] { typeof(float), typeof(Vector2), typeof(Unit_Attacekd_Tag) })]
-        [HarmonyPostfix]
-        public static void Building_BeAttacked_Postfix(Building __instance, float __state, Unit_Attacekd_Tag _tag)
-        {
-            if (__instance == null || SaveTransferManager.IsWorldLoading) return;
-            if (!IsConnectedCoop || !CoopNetManager.Instance.IsHost) return;
-
-            bool brokenNow = __instance.m_BuildState == BuildState.NeedRepair || __instance.m_CurHP <= 0f;
-            bool integerHpChanged = Mathf.FloorToInt(__state) != Mathf.FloorToInt(__instance.m_CurHP);
-            bool activeHit = _tag != Unit_Attacekd_Tag.Durability && __instance.m_CurHP != __state;
-
-            if (brokenNow || integerHpChanged || activeHit)
-            {
-                WorldSyncManager.Instance?.SendBuildingHealthSync(__instance);
-            }
-        }
-
         [HarmonyPatch(typeof(MapObj), nameof(MapObj.BeAttacked), new Type[] { typeof(float) })]
         [HarmonyPrefix]
         public static bool MapObj_BeAttacked_Prefix(MapObj __instance, float dmg)
@@ -336,6 +236,260 @@ namespace RatopiaCoop.Patches
             finally
             {
                 _isProcessingBeAttacked = false;
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    public static class AnimalBeAttackedUnitPatches
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new System.Collections.Generic.List<System.Reflection.MethodBase>();
+            var baseType = typeof(AnimalBody);
+            var sig = new[] { typeof(GameUnit), typeof(float) };
+            var baseMethod = AccessTools.Method(baseType, nameof(AnimalBody.BeAttacked), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(AnimalBody.BeAttacked),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix(AnimalBody __instance, GameUnit _unit, float _dmg)
+        {
+            if (CombatPatches._isProcessingBeAttacked) return true;
+            if (!CombatPatches.IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
+            if (__instance == null || _dmg >= 0f) return true;
+
+            if (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter)
+            {
+                try
+                {
+                    CombatPatches._isProcessingBeAttacked = true;
+                    Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
+                    CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Animal, __instance.m_ID, -_dmg, (byte)Unit_Attacekd_Tag.Queen, 0, targetPos);
+                    if (__instance.Tf != null && GameMgr.Instance?._PoolMgr?.Pool_DmgEffect != null)
+                    {
+                        GameMgr.Instance._PoolMgr.Pool_DmgEffect.GetNextObj()?.GetComponent<DmgEffect>()?.SetDmgEffect(-(int)_dmg, new Vector3(0f, 0.8f, 0f), __instance.Tf);
+                        __instance.HitBlink(1);
+                    }
+                }
+                finally
+                {
+                    CombatPatches._isProcessingBeAttacked = false;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    [HarmonyPatch]
+    public static class AnimalBeAttackedValuePatches
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new System.Collections.Generic.List<System.Reflection.MethodBase>();
+            var baseType = typeof(AnimalBody);
+            var sig = new[] { typeof(float), typeof(Unit_Attacekd_Tag) };
+            var baseMethod = AccessTools.Method(baseType, nameof(AnimalBody.BeAttacked), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(AnimalBody.BeAttacked),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix(AnimalBody __instance, float value, Unit_Attacekd_Tag _tag)
+        {
+            if (CombatPatches._isProcessingBeAttacked) return true;
+            if (!CombatPatches.IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
+            if (__instance == null || value >= 0f) return true;
+
+            if (CombatPatches.IsLocalPlayerAttacking)
+            {
+                try
+                {
+                    CombatPatches._isProcessingBeAttacked = true;
+                    Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
+                    CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Animal, __instance.m_ID, -value, (byte)_tag, 0, targetPos);
+                    if (__instance.Tf != null && GameMgr.Instance?._PoolMgr?.Pool_DmgEffect != null)
+                    {
+                        GameMgr.Instance._PoolMgr.Pool_DmgEffect.GetNextObj()?.GetComponent<DmgEffect>()?.SetDmgEffect(-(int)value, new Vector3(0f, 0.8f, 0f), __instance.Tf);
+                        __instance.HitBlink(1);
+                    }
+                }
+                finally
+                {
+                    CombatPatches._isProcessingBeAttacked = false;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    [HarmonyPatch]
+    public static class BuildingBeAttackedValuePatches
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new System.Collections.Generic.List<System.Reflection.MethodBase>();
+            var baseType = typeof(Building);
+            var sig = new[] { typeof(float), typeof(Vector2), typeof(Unit_Attacekd_Tag) };
+            var baseMethod = AccessTools.Method(baseType, nameof(Building.BeAttacked), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(Building.BeAttacked),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix(Building __instance, float dmg, Unit_Attacekd_Tag _tag, out float __state)
+        {
+            __state = __instance != null ? __instance.m_CurHP : 0f;
+            if (CombatPatches._isProcessingBeAttacked) return true;
+            if (!CombatPatches.IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
+            if (__instance == null || dmg >= 0f) return true;
+
+            if (CombatPatches.IsLocalPlayerAttacking && _tag != Unit_Attacekd_Tag.Durability &&
+                (__instance.IsEnemyBuilding || __instance.m_Info?.Name == BuildingName.EnemyNexus))
+            {
+                try
+                {
+                    CombatPatches._isProcessingBeAttacked = true;
+                    Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
+                    CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Building, __instance.m_ID, -dmg, (byte)_tag, 0, targetPos);
+                }
+                finally
+                {
+                    CombatPatches._isProcessingBeAttacked = false;
+                }
+            }
+
+            return false;
+        }
+
+        [HarmonyPostfix]
+        public static void Postfix(Building __instance, float __state, Unit_Attacekd_Tag _tag)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return;
+            if (!CombatPatches.IsConnectedCoop || !CoopNetManager.Instance.IsHost) return;
+
+            bool brokenNow = __instance.m_BuildState == BuildState.NeedRepair || __instance.m_CurHP <= 0f;
+            bool integerHpChanged = Mathf.FloorToInt(__state) != Mathf.FloorToInt(__instance.m_CurHP);
+            bool activeHit = _tag != Unit_Attacekd_Tag.Durability && __instance.m_CurHP != __state;
+
+            if (brokenNow || integerHpChanged || activeHit)
+            {
+                WorldSyncManager.Instance?.SendBuildingHealthSync(__instance);
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    public static class BuildingBeAttackedUnitPatches
+    {
+        [HarmonyTargetMethods]
+        public static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            var list = new System.Collections.Generic.List<System.Reflection.MethodBase>();
+            var baseType = typeof(Building);
+            var sig = new[] { typeof(GameUnit), typeof(Vector2), typeof(Unit_Attacekd_Tag) };
+            var baseMethod = AccessTools.Method(baseType, nameof(Building.BeAttacked), sig);
+            if (baseMethod != null) list.Add(baseMethod);
+
+            foreach (var type in baseType.Assembly.GetTypes())
+            {
+                if (baseType.IsAssignableFrom(type) && type != baseType)
+                {
+                    var m = type.GetMethod(nameof(Building.BeAttacked),
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly,
+                        null, sig, null);
+                    if (m != null) list.Add(m);
+                }
+            }
+            return list;
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix(Building __instance, GameUnit _unit, Unit_Attacekd_Tag _tag, out float __state)
+        {
+            __state = __instance != null ? __instance.m_CurHP : 0f;
+            if (CombatPatches._isProcessingBeAttacked) return true;
+            if (!CombatPatches.IsConnectedCoop || !CoopNetManager.Instance.IsClient) return true;
+            if (WorldSyncManager.Instance != null && WorldSyncManager.Instance.IsApplyingRemoteBuildingWork) return true;
+            if (__instance == null) return true;
+
+            bool isLocalAttack = CombatPatches.IsLocalPlayerAttacking ||
+                                 (_unit != null && _unit == QueenSyncManager.Instance?.LocalCharacter);
+            if (isLocalAttack && _unit != null && _tag != Unit_Attacekd_Tag.Durability &&
+                (__instance.IsEnemyBuilding || __instance.m_Info?.Name == BuildingName.EnemyNexus))
+            {
+                float dmg = _unit.GetDmg();
+                if (dmg > 0f)
+                {
+                    try
+                    {
+                        CombatPatches._isProcessingBeAttacked = true;
+                        Vector2 targetPos = __instance.Tf != null ? (Vector2)__instance.Tf.position : Vector2.zero;
+                        CombatSyncManager.Instance?.SendDamageRequest(DamageTargetKind.Building, __instance.m_ID, dmg, (byte)_tag, 0, targetPos);
+                    }
+                    finally
+                    {
+                        CombatPatches._isProcessingBeAttacked = false;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        [HarmonyPostfix]
+        public static void Postfix(Building __instance, float __state, Unit_Attacekd_Tag _tag)
+        {
+            if (__instance == null || SaveTransferManager.IsWorldLoading) return;
+            if (!CombatPatches.IsConnectedCoop || !CoopNetManager.Instance.IsHost) return;
+
+            bool brokenNow = __instance.m_BuildState == BuildState.NeedRepair || __instance.m_CurHP <= 0f;
+            bool integerHpChanged = Mathf.FloorToInt(__state) != Mathf.FloorToInt(__instance.m_CurHP);
+            bool activeHit = _tag != Unit_Attacekd_Tag.Durability && __instance.m_CurHP != __state;
+
+            if (brokenNow || integerHpChanged || activeHit)
+            {
+                WorldSyncManager.Instance?.SendBuildingHealthSync(__instance);
             }
         }
     }

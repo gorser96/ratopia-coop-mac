@@ -209,27 +209,44 @@ namespace RatopiaCoop.Sync
                     case DamageTargetKind.Building:
                     {
                         Building? targetBuilding = null;
-                        if (GameMgr.Instance != null && GameMgr.Instance._BuildingMgr != null && GameMgr.Instance._BuildingMgr.List_Building != null)
+                        var bMgr = GameMgr.Instance?._BuildingMgr;
+                        if (bMgr != null)
                         {
-                            targetBuilding = GameMgr.Instance._BuildingMgr.List_Building.Find(b => b != null && b.m_ID == targetId);
-                            if (targetBuilding == null && targetPos != Vector2.zero)
+                            void ScanBuildingList(System.Collections.IList? list, ref Building? best, ref float bestDistSq)
                             {
-                                float closestDist = 4.0f;
-                                var buildings = GameMgr.Instance._BuildingMgr.List_Building;
-                                for (int i = 0; i < buildings.Count; i++)
+                                if (list == null) return;
+                                for (int i = 0; i < list.Count; i++)
                                 {
-                                    var b = buildings[i];
-                                    if (b != null && (b.IsEnemyBuilding || b.m_Info?.Name == BuildingName.EnemyNexus) && b.Tf != null)
+                                    if (list[i] is not Building b || b == null) continue;
+                                    if (!(b.IsEnemyBuilding || b.m_Info?.Name == BuildingName.EnemyNexus)) continue;
+
+                                    if (targetPos != Vector2.zero)
                                     {
-                                        float d = Vector2.Distance(b.Tf.position, targetPos);
-                                        if (d < closestDist)
+                                        Vector2 bPos = b.Tf != null ? (Vector2)b.Tf.position : b.Pos_Tile;
+                                        float distSq = (bPos - targetPos).sqrMagnitude;
+                                        float tileDistSq = (b.Pos_Tile - targetPos).sqrMagnitude;
+                                        float minDistSq = Mathf.Min(distSq, tileDistSq);
+                                        if (minDistSq <= 16.0f)
                                         {
-                                            closestDist = d;
-                                            targetBuilding = b;
+                                            float score = b.m_ID == targetId ? minDistSq * 0.25f : minDistSq;
+                                            if (score < bestDistSq)
+                                            {
+                                                bestDistSq = score;
+                                                best = b;
+                                            }
                                         }
+                                    }
+                                    else if (b.m_ID == targetId)
+                                    {
+                                        best = b;
+                                        bestDistSq = 0f;
                                     }
                                 }
                             }
+
+                            float bestScore = float.MaxValue;
+                            ScanBuildingList(bMgr.List_Building, ref targetBuilding, ref bestScore);
+                            ScanBuildingList(bMgr.List_Wallpaper, ref targetBuilding, ref bestScore);
                         }
 
                         if (targetBuilding != null && targetBuilding.m_BuildState != BuildState.NeedRepair &&
