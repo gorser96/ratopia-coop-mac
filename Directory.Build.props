@@ -1,0 +1,36 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      Root folder that contains the game.
+        Windows: the folder with Ratopia.exe and Ratopia_Data/
+        macOS:   the folder with Ratopia.app (BepInEx is installed next to the .app)
+
+      Override it explicitly with:
+        dotnet build -p:RatopiaDir="/path/to/Ratopia"
+      or set the RATOPIA_DIR environment variable.
+    -->
+    <RatopiaDir Condition="'$(RatopiaDir)' == '' and '$(RATOPIA_DIR)' != ''">$(RATOPIA_DIR)</RatopiaDir>
+
+    <!-- Prefer a local ./Ratopia folder (the usual Windows development layout). -->
+    <RatopiaDir Condition="'$(RatopiaDir)' == '' and Exists('$(MSBuildThisFileDirectory)Ratopia')">$(MSBuildThisFileDirectory)Ratopia</RatopiaDir>
+
+    <!-- Default Steam location of the native macOS build. -->
+    <RatopiaDir Condition="'$(RatopiaDir)' == '' and '$(HOME)' != '' and Exists('$(HOME)/Library/Application Support/Steam/steamapps/common/Ratopia/Ratopia.app')">$(HOME)/Library/Application Support/Steam/steamapps/common/Ratopia</RatopiaDir>
+
+    <RatopiaDir Condition="'$(RatopiaDir)' == ''">$(MSBuildThisFileDirectory)Ratopia</RatopiaDir>
+
+    <!--
+      Managed game assemblies.
+        Windows: <game>/Ratopia_Data/Managed
+        macOS:   <game>/Ratopia.app/Contents/Resources/Data/Managed
+      Existence checks keep the same project usable from either OS.
+    -->
+    <RatopiaManagedDir Condition="'$(RatopiaManagedDir)' == '' and Exists('$(RatopiaDir)/Ratopia.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll')">$(RatopiaDir)/Ratopia.app/Contents/Resources/Data/Managed</RatopiaManagedDir>
+    <RatopiaManagedDir Condition="'$(RatopiaManagedDir)' == '' and Exists('$(RatopiaDir)/Ratopia_Data/Managed/Assembly-CSharp.dll')">$(RatopiaDir)/Ratopia_Data/Managed</RatopiaManagedDir>
+    <RatopiaManagedDir Condition="'$(RatopiaManagedDir)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">$(RatopiaDir)/Ratopia.app/Contents/Resources/Data/Managed</RatopiaManagedDir>
+    <RatopiaManagedDir Condition="'$(RatopiaManagedDir)' == ''">$(RatopiaDir)/Ratopia_Data/Managed</RatopiaManagedDir>
+
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(RatopiaDir)/BepInEx/core</BepInExCoreDir>
+    <BepInExPluginsDir Condition="'$(BepInExPluginsDir)' == ''">$(RatopiaDir)/BepInEx/plugins</BepInExPluginsDir>
+  </PropertyGroup>
+</Project>

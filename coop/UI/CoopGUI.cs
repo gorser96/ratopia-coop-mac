@@ -15,9 +15,12 @@ namespace RatopiaCoop.UI
     {
         public static CoopGUI Instance { get; private set; } = null!;
 
-        // Win32 API for kernel-level hardware keyboard query (bypasses any Unity input interception)
+        // Win32 API for kernel-level hardware keyboard query (bypasses any Unity input interception).
+        // Only called on Windows; macOS/Linux use the Unity Input System path below.
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
+
+        private static bool _win32HotkeysAvailable = true;
 
         private static readonly int[] Win32Hotkeys = new int[]
         {
@@ -37,6 +40,10 @@ namespace RatopiaCoop.UI
         };
 
         private static readonly bool[] Win32KeyState = new bool[256];
+
+        private static string HotkeyHint => PlatformUtil.IsMacOS
+            ? "Fn+F9 | Ctrl/Cmd+Shift+M"
+            : "F10 | F11 | ~ | F9";
 
         // Menu visibility (starts closed so Singleplayer Title Screen is unobstructed; top banner & F9 open it)
         private bool _showGUI = false;
@@ -78,7 +85,7 @@ namespace RatopiaCoop.UI
 
         private Rect GetBannerRect()
         {
-            float barWidth = Mathf.Min(Screen.width - 20, 560f);
+            float barWidth = Mathf.Min(Screen.width - 20, 680f);
             return new Rect(10, 8, barWidth, 34);
         }
 
@@ -227,29 +234,48 @@ namespace RatopiaCoop.UI
                 return;
             }
 
-            // 1. Hardware Win32 GetAsyncKeyState
-            for (int i = 0; i < Win32Hotkeys.Length; i++)
+            // 1. Hardware Win32 GetAsyncKeyState (Windows only; macOS/Linux use Unity input below)
+            if (PlatformUtil.IsWindows && _win32HotkeysAvailable)
             {
-                int vk = Win32Hotkeys[i];
-                bool isDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
-                if (isDown && !Win32KeyState[vk])
+                try
                 {
-                    Win32KeyState[vk] = true;
-                    ToggleMenu($"Win32 Hardware Key: {Win32KeyLabels[i]}");
-                    return;
+                    for (int i = 0; i < Win32Hotkeys.Length; i++)
+                    {
+                        int vk = Win32Hotkeys[i];
+                        bool isDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
+                        if (isDown && !Win32KeyState[vk])
+                        {
+                            Win32KeyState[vk] = true;
+                            ToggleMenu($"Win32 Hardware Key: {Win32KeyLabels[i]}");
+                            return;
+                        }
+                        else if (!isDown)
+                        {
+                            Win32KeyState[vk] = false;
+                        }
+                    }
                 }
-                else if (!isDown)
+                catch (Exception ex)
                 {
-                    Win32KeyState[vk] = false;
+                    // Never let a P/Invoke failure break the whole GUI update loop.
+                    _win32HotkeysAvailable = false;
+                    Plugin.Log.LogWarning($"[CoopGUI] Win32 hotkey polling disabled: {ex.Message}");
                 }
             }
 
-            // 2. Unity New Input System (Keyboard.current)
+            // 2. Unity New Input System (Keyboard.current) - primary path on macOS/Linux
             try
             {
                 var kb = Keyboard.current;
                 if (kb != null)
                 {
+                    // macOS keyboards route F9-F11 to system functions unless Fn is held.
+                    // Ctrl/Cmd+Shift+M always works and is also accepted on Windows/Linux.
+                    bool menuModifier = kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed ||
+                                        (PlatformUtil.IsMacOS && (kb.leftCommandKey.isPressed || kb.rightCommandKey.isPressed));
+                    bool menuShift = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+                    if (menuModifier && menuShift && kb.mKey.wasPressedThisFrame) { ToggleMenu("Keyboard.current: Ctrl/Cmd+Shift+M"); return; }
+
                     if (kb.f10Key.wasPressedThisFrame) { ToggleMenu("Keyboard.current: F10"); return; }
                     if (kb.f11Key.wasPressedThisFrame) { ToggleMenu("Keyboard.current: F11"); return; }
                     if (kb.f9Key.wasPressedThisFrame) { ToggleMenu("Keyboard.current: F9"); return; }
@@ -264,6 +290,11 @@ namespace RatopiaCoop.UI
             // 3. Unity Legacy Input (in case project setting is Both)
             try
             {
+                bool menuModifier = UnityEngine.Input.GetKey(KeyCode.LeftControl) || UnityEngine.Input.GetKey(KeyCode.RightControl) ||
+                                    (PlatformUtil.IsMacOS && (UnityEngine.Input.GetKey(KeyCode.LeftCommand) || UnityEngine.Input.GetKey(KeyCode.RightCommand)));
+                bool menuShift = UnityEngine.Input.GetKey(KeyCode.LeftShift) || UnityEngine.Input.GetKey(KeyCode.RightShift);
+                if (menuModifier && menuShift && UnityEngine.Input.GetKeyDown(KeyCode.M)) { ToggleMenu("Input.GetKeyDown: Ctrl/Cmd+Shift+M"); return; }
+
                 if (UnityEngine.Input.GetKeyDown(KeyCode.F10)) { ToggleMenu("Input.GetKeyDown: F10"); return; }
                 if (UnityEngine.Input.GetKeyDown(KeyCode.F11)) { ToggleMenu("Input.GetKeyDown: F11"); return; }
                 if (UnityEngine.Input.GetKeyDown(KeyCode.F9)) { ToggleMenu("Input.GetKeyDown: F9"); return; }
@@ -460,7 +491,9 @@ namespace RatopiaCoop.UI
             }
             if (e != null && e.type == EventType.KeyDown)
             {
-                if (e.keyCode == KeyCode.F10 || e.keyCode == KeyCode.F11 || e.keyCode == KeyCode.F9 ||
+                bool menuShortcut = e.keyCode == KeyCode.M && e.shift && (e.control || e.command);
+                if (menuShortcut ||
+                    e.keyCode == KeyCode.F10 || e.keyCode == KeyCode.F11 || e.keyCode == KeyCode.F9 ||
                     e.keyCode == KeyCode.BackQuote || e.keyCode == KeyCode.Insert || e.keyCode == KeyCode.F2)
                 {
                     ToggleMenu($"IMGUI KeyDown: {e.keyCode}");
@@ -477,9 +510,9 @@ namespace RatopiaCoop.UI
                 GUI.DrawTexture(headerRect, _solidTopBannerBg!);
                 DrawRectOutline(headerRect, 1, new Color(0f, 0.85f, 1f, 0.8f));
 
-                float labelWidth = Mathf.Max(80f, barWidth - 252f);
+                float labelWidth = Mathf.Max(120f, barWidth - 252f);
                 GUI.Label(new Rect(headerRect.x + 8, headerRect.y + 7, labelWidth, 22),
-                    "<b><color=#00e5ff>[RATOPIA CO-OP]</color></b> Hotkeys: <b>F10 | F11 | ~ | F9</b>", _whiteTextStyle);
+                    $"<b><color=#00e5ff>[RATOPIA CO-OP]</color></b> Hotkeys: <b>{HotkeyHint}</b>", _whiteTextStyle);
 
                 // Clickable Toggle Menu button in header
                 Rect btnRect = new Rect(headerRect.x + barWidth - 238, headerRect.y + 4, 162, 26);
@@ -535,7 +568,7 @@ namespace RatopiaCoop.UI
             DrawRectOutline(winHeaderRect, 1, new Color(0f, 0.85f, 1f, 0.4f));
 
             GUI.Label(new Rect(winHeaderRect.x + 10, winHeaderRect.y + 6, winHeaderRect.width - 50, 22),
-                "<b><color=#00e5ff>Ratopia LAN Co-op Mod</color></b> (F10 / F11 / ~ / F9)", _titleStyle);
+                $"<b><color=#00e5ff>Ratopia LAN Co-op Mod</color></b> ({HotkeyHint})", _titleStyle);
 
             // Close [X] button in window header
             Rect winCloseRect = new Rect(winHeaderRect.x + winHeaderRect.width - 32, winHeaderRect.y + 4, 26, 24);
@@ -698,7 +731,7 @@ namespace RatopiaCoop.UI
             }
 
             GUILayout.Space(4);
-            if (GUILayout.Button("Close Menu [F10 / F11 / ~ / F9]", _buttonStyle, GUILayout.Height(26)))
+            if (GUILayout.Button($"Close Menu [{HotkeyHint}]", _buttonStyle, GUILayout.Height(26)))
             {
                 ToggleMenu("Bottom Close Button");
             }

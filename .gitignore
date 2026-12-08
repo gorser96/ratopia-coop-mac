@@ -1,0 +1,32 @@
+# Build outputs
+**/bin/
+**/obj/
+*.dll
+*.pdb
+*.deps.json
+*.runtimeconfig.json
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Game folder (local dev copy of Ratopia)
+Ratopia/
+
+# BepInEx logs and configs (local)
+**/BepInEx/LogOutput.log
+**/BepInEx/config/
+
+# MacOS scripts temp
+macos/*.tmp
+
+# NuGet
+packages/
+*.nupkg
